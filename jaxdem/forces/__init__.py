@@ -8,7 +8,8 @@ import jax
 import jax.numpy as jnp
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from ..factory import Factory
@@ -214,6 +215,19 @@ class ForceModel(Factory, ABC):
             f"{type(self).__name__} must declare search_radii for spatial search."
         )
 
+    def search_aabbs(
+        self, state: State, system: System
+    ) -> tuple[jax.Array, jax.Array] | None:
+        """Return optional per-primitive axis-aligned bounding boxes ``(center, half_extent)``.
+
+        Returns ``None`` when spherical ``search_radii`` bounds suffice. Models
+        with strongly anisotropic primitives (such as large facets) can return
+        tighter ``(N, dim)`` centers and half-extents so spatial pair builders
+        reject pairs whose skin-padded AABBs do not overlap. Negative
+        half-extents mark inactive keys that cannot interact under this law.
+        """
+        return None
+
     def history_shape(self, dim: int) -> tuple[int, ...]:
         """Trailing shape of one pair's history; stateless laws use ``(0,)``.
 
@@ -249,6 +263,51 @@ class ForceModel(Factory, ABC):
         in :attr:`System.mat_table <jaxdem.system.System.mat_table>`. Used for validation.
         """
         return ()
+
+
+def _union_search_aabbs(
+    state: State,
+    system: System,
+    entries: Sequence[tuple[ForceModel, jax.Array | None]],
+) -> tuple[jax.Array, jax.Array] | None:
+    """Union per-primitive search AABBs across ``(law, active_mask)`` entries."""
+    if not entries:
+        return None
+    aabbs = [
+        law.search_aabbs(state, replace(system, force_model=law)) for law, _ in entries
+    ]
+    if all(a is None for a in aabbs):
+        return None
+    pos = state.pos
+    n, dim = pos.shape[0], pos.shape[-1]
+    dtype = pos.dtype
+    lo = jnp.full((n, dim), jnp.inf, dtype=dtype)
+    hi = jnp.full((n, dim), -jnp.inf, dtype=dtype)
+    any_active = jnp.zeros((n,), dtype=bool)
+    for (law, mask), aabb in zip(entries, aabbs, strict=True):
+        if aabb is not None:
+            c_law, h_law = aabb
+            law_act = jnp.all(h_law >= 0.0, axis=-1)
+            if mask is not None:
+                law_act = law_act & mask
+            off_c = c_law - pos
+            l_lo = off_c - h_law
+            l_hi = off_c + h_law
+        else:
+            r_law = law.search_radii(state, replace(system, force_model=law))[:, None]
+            law_act = jnp.ones((n,), dtype=bool) if mask is None else mask
+            l_lo = -r_law
+            l_hi = r_law
+        lo = jnp.where(law_act[:, None], jnp.minimum(lo, l_lo), lo)
+        hi = jnp.where(law_act[:, None], jnp.maximum(hi, l_hi), hi)
+        any_active = any_active | law_act
+    center = jnp.where(any_active[:, None], pos + 0.5 * (lo + hi), pos)
+    half = jnp.where(
+        any_active[:, None],
+        0.5 * (hi - lo),
+        jnp.full((n, dim), -jnp.inf, dtype=dtype),
+    )
+    return center, half
 
 
 from .cundall_strack import (

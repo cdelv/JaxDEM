@@ -658,8 +658,10 @@ def _run_pallas_build(
     bond_w: int,
     only_spheres: bool,
     has_radii: bool,
+    has_aabbs: bool,
     do_prune: bool,
     count_tiles: bool,
+    has_large_bin: bool,
     args: tuple[Any, ...],
     batched: tuple[bool, ...],
     batch_size: int,
@@ -719,8 +721,13 @@ def _run_pallas_build(
         le_vals = tuple(rv.scalar("le", d) for d in range(4)) if rv.has("le") else None
         sr_i = rv.load1("sr", s, m_s, other=0.0) if has_radii else jnp.zeros_like(ps[0])
         skin_val = (
-            rv.scalar("skin") if has_radii else jnp.asarray(0.0, dtype=ps[0].dtype)
+            rv.scalar("skin")
+            if (has_radii or has_aabbs)
+            else jnp.asarray(0.0, dtype=ps[0].dtype)
         )
+        ac_i = rv.load_vec("aabb_c", s, dim, m_s) if has_aabbs else ()
+        ah_i = rv.load_vec("aabb_h", s, dim, m_s, other=-1.0) if has_aabbs else ()
+        m_act = m_s & (ah_i[0] >= 0.0) if has_aabbs else m_s
         cut_val = rv.scalar("cut") if do_prune else jnp.asarray(0.0, dtype=ps[0].dtype)
         disp_pre = eval_displacement_pre(disp_spec, rv, BLOCK)
 
@@ -733,22 +740,10 @@ def _run_pallas_build(
             z_c = jnp.zeros((BLOCK,), dtype=int_dtype)
             init_carry = (z_c, z_c) if count_tiles else (z_c,)
 
-        def visit_cell(
+        def visit_range(
             c_start: jax.Array, c_end: jax.Array, ok_cell: jax.Array, carry: Any
         ) -> Any:
             c_len = jnp.where(ok_cell, c_end - c_start, 0)
-            if do_prune:
-                c_len, c_end = _prune_cell_aabb(
-                    rv,
-                    disp_spec,
-                    disp_pre,
-                    ps,
-                    cut_val,
-                    c_start,
-                    c_end,
-                    ok_cell,
-                    c_len,
-                )
             if (not is_fill) and count_tiles:
                 tile_inc = (c_len + (PAIR_UNROLL - 1)) // PAIR_UNROLL
                 carry = (carry[0], carry[1] + tile_inc)
@@ -773,6 +768,13 @@ def _run_pallas_build(
                     sr_k = rv.load1("sr", k, ok, other=0.0)
                     reach = sr_i + sr_k + skin_val
                     ok = ok & (d2 <= reach * reach)
+                if has_aabbs:
+                    ah_k = rv.load_vec("aabb_h", k, dim, ok, other=-1.0)
+                    ok = ok & (ah_k[0] >= 0.0)
+                    ac_k = rv.load_vec("aabb_c", k, dim, ok)
+                    dr_ab = eval_displacement(disp_spec, disp_pre, rv, ac_i, ac_k, ok)
+                    for d in range(dim):
+                        ok = ok & (jnp.abs(dr_ab[d]) <= ah_i[d] + ah_k[d] + skin_val)
                 if is_fill:
                     do_write = ok & (acc < end_s)
                     dst = rv.load1("perm", k, do_write, other=-1)
@@ -783,19 +785,77 @@ def _run_pallas_build(
 
             return jax.lax.fori_loop(0, max_c, inner, carry)
 
-        res = _visit_stencil_cells(
-            topo,
-            r,
-            cs_coords,
-            dims_i,
-            strides_i,
-            le_vals,
-            rv,
-            m_s,
-            init_carry,
-            visit_cell,
-            merge_x_slab=(not do_prune) and (is_fill or not count_tiles),
-        )
+        def visit_cell(
+            c_start: jax.Array, c_end: jax.Array, ok_cell: jax.Array, carry: Any
+        ) -> Any:
+            if do_prune:
+                c_len = jnp.where(ok_cell, c_end - c_start, 0)
+                _, c_end = _prune_cell_aabb(
+                    rv,
+                    disp_spec,
+                    disp_pre,
+                    ps,
+                    cut_val,
+                    c_start,
+                    c_end,
+                    ok_cell,
+                    c_len,
+                )
+            return visit_range(c_start, c_end, ok_cell, carry)
+
+        if has_large_bin:
+            n_sm = rv.scalar("n_small")
+            is_small_s = m_act & (s < n_sm)
+            is_large_s = m_act & (s >= n_sm)
+            has_small = jnp.sum(is_small_s.astype(jnp.int32)) != 0
+            has_large = jnp.sum(is_large_s.astype(jnp.int32)) != 0
+
+            def _do_small() -> Any:
+                c = _visit_stencil_cells(
+                    topo,
+                    r,
+                    cs_coords,
+                    dims_i,
+                    strides_i,
+                    le_vals,
+                    rv,
+                    is_small_s,
+                    init_carry,
+                    visit_cell,
+                    merge_x_slab=(not do_prune) and (is_fill or not count_tiles),
+                )
+                return visit_range(
+                    jnp.full((BLOCK,), n_sm, dtype=int_dtype),
+                    jnp.full((BLOCK,), N, dtype=int_dtype),
+                    is_small_s,
+                    c,
+                )
+
+            res = jax.lax.cond(has_small, _do_small, lambda: init_carry)
+
+            def _do_large() -> Any:
+                return visit_range(
+                    jnp.zeros((BLOCK,), dtype=int_dtype),
+                    jnp.full((BLOCK,), N, dtype=int_dtype),
+                    is_large_s,
+                    res,
+                )
+
+            res = jax.lax.cond(has_large, _do_large, lambda: res)
+        else:
+            res = _visit_stencil_cells(
+                topo,
+                r,
+                cs_coords,
+                dims_i,
+                strides_i,
+                le_vals,
+                rv,
+                m_act,
+                init_carry,
+                visit_cell,
+                merge_x_slab=(not do_prune) and (is_fill or not count_tiles),
+            )
         if not is_fill:
             store1(out_refs[0], b, has_batch, s, res[0], m_s)
             if count_tiles:
@@ -840,6 +900,9 @@ def try_pallas_build_pairs(
     cell_half: jax.Array | None,
     tile_capacity: int | None,
     pure_fallback: Callable[[], tuple[Any, ...]],
+    n_small: jax.Array | None = None,
+    aabb_center_s: jax.Array | None = None,
+    aabb_half_s: jax.Array | None = None,
 ) -> tuple[Any, ...] | None:
     """Build CSR neighbor pairs via Pallas Triton Count+Fill when supported, else ``None``."""
     domain = system.domain
@@ -857,6 +920,8 @@ def try_pallas_build_pairs(
     from .._partition import _capacity_offsets
 
     has_radii = search_radii_s is not None
+    has_aabbs = aabb_center_s is not None and aabb_half_s is not None
+    has_large_bin = n_small is not None
     count_tiles = tile_capacity is not None
     dtype = pos_s.dtype
 
@@ -886,9 +951,20 @@ def try_pallas_build_pairs(
     if has_radii:
         assert search_radii_s is not None
         c_pack.add("sr", search_radii_s)
+    if has_radii or has_aabbs:
         c_pack.add("skin", jnp.reshape(jnp.asarray(skin, dtype=dtype), (1,)))
+    if has_aabbs:
+        assert aabb_center_s is not None and aabb_half_s is not None
+        c_pack.add("aabb_c", aabb_center_s.astype(dtype).reshape(-1))
+        c_pack.add("aabb_h", aabb_half_s.astype(dtype).reshape(-1))
     if do_prune:
         c_pack.add("cut", jnp.reshape(jnp.asarray(cutoff, dtype=dtype), (1,)))
+    if has_large_bin:
+        assert n_small is not None
+        c_pack.add(
+            "n_small",
+            jnp.reshape(jnp.asarray(n_small, dtype=cell_offsets.dtype), (1,)),
+        )
 
     disp_spec = compile_displacement_spec(system, dim, dtype, pack=c_pack)
     if disp_spec is None:
@@ -913,8 +989,10 @@ def try_pallas_build_pairs(
             bond_w,
             only_spheres,
             has_radii,
+            has_aabbs,
             do_prune,
             count_tiles,
+            has_large_bin,
             kargs,
             batched,
             bsz,
@@ -930,8 +1008,10 @@ def try_pallas_build_pairs(
             bond_w,
             only_spheres,
             has_radii,
+            has_aabbs,
             do_prune,
             False,
+            has_large_bin,
             kargs,
             batched,
             bsz,

@@ -1011,3 +1011,215 @@ def test_pallas_custom_force_laws_and_fallback() -> None:
     )
     _assert_close_pair(st_vp.force, st_vj.force, "vmap custom morse force")
     _assert_close_pair(g_p, g_j, "grad custom morse depth")
+
+
+def test_facet_router_pallas_mixed_scale_and_rotation_stability() -> None:
+    """Verify facet ForceRouter Pallas split, shared meshes, mixed-scale AABBs, and rigid rotation stability."""
+    from jaxdem.colliders._pallas import can_use_pallas_csr_forces
+    from jaxdem.forces import FacetFacetSpringForce, SphereFacetSpringForce
+
+    mat = _make_materials(1)
+
+    # 1. Mixed-scale giant meshed 3D box + small spheres: exact parity vs naive + tight AABB degree.
+    L = 10.0
+    key = jax.random.PRNGKey(314)
+    pos_s = jax.random.uniform(key, (96, 3), minval=0.35, maxval=L - 0.35)
+    vel_s = jax.random.normal(jax.random.PRNGKey(315), (96, 3)) * 0.2
+    st_box = jdem.State.create(pos=pos_s, rad=jnp.full(96, 0.3), vel=vel_s)
+    box_v = jnp.array(
+        [
+            [0, 0, 0],
+            [L, 0, 0],
+            [L, L, 0],
+            [0, L, 0],
+            [0, 0, L],
+            [L, 0, L],
+            [L, L, L],
+            [0, L, L],
+        ],
+        dtype=float,
+    )
+    box_f = jnp.array(
+        [
+            [0, 1, 2],
+            [0, 2, 3],
+            [4, 6, 5],
+            [4, 7, 6],
+            [0, 5, 1],
+            [0, 4, 5],
+            [3, 2, 6],
+            [3, 6, 7],
+            [0, 3, 7],
+            [0, 7, 4],
+            [1, 5, 6],
+            [1, 6, 2],
+        ],
+        dtype=int,
+    )
+    st_box = jdem.State.add_mesh(
+        st_box,
+        box_v,
+        box_f,
+        thickness=0.1,
+        rigid=True,
+        filled=False,
+        fixed=True,
+        species_id=1,
+    )
+    router_sf = ForceRouter.from_dict(
+        2, {(0, 0): CundallStrackForce(), (0, 1): SphereFacetSpringForce()}
+    )
+    sy_naive = jdem.System.create(
+        state=st_box,
+        dt=1e-3,
+        force_model=router_sf,
+        mat_table=mat,
+        collider_type="naive",
+    )
+    ref_st, _ = jdem.System.step(st_box, sy_naive, n=3)
+
+    modes = (True, False) if is_pallas_enabled() else (False,)
+    for use_p in modes:
+        with pallas_enabled(use_p):
+            sy_nl = jdem.System.create(
+                state=st_box,
+                dt=1e-3,
+                force_model=router_sf,
+                mat_table=mat,
+                collider_type="NeighborList",
+                collider_kw={"cutoff": 0.8, "skin": 0.2, "max_neighbors": 48},
+            )
+            # Default CellList secondary collider must keep a 1-cell stencil (27 entries), not explode.
+            assert int(sy_nl.collider.secondary_collider.neighbor_mask.shape[0]) == 27
+            act_st, act_sy = jdem.System.step(st_box, sy_nl, n=3)
+            assert not bool(act_sy.collider.overflow)
+            degs = jnp.diff(act_sy.collider.row_offsets)
+            # Tight AABBs + inactive non-primary rigid keys keep mean degree far below N.
+            assert float(jnp.mean(degs)) < 10.0
+            _assert_close_pair(
+                act_st.force, ref_st.force, f"box AABB pallas={use_p} force"
+            )
+            _assert_close_pair(
+                act_st.torque, ref_st.torque, f"box AABB pallas={use_p} torque"
+            )
+
+    # 2. Rotating rigid facets must not trigger spurious float32-jitter rebuilds.
+    tet_v = jnp.array(
+        [[0.0, 0.0, 0.0], [0.9, 0.0, 0.0], [0.45, 0.8, 0.0], [0.45, 0.25, 0.8]]
+    )
+    tet_f = jnp.array([[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]])
+    st_rot = jdem.State.create(pos=jnp.array([[5.0, 5.0, 5.0]]), rad=jnp.array([0.3]))
+    st_rot = jdem.State.add_mesh(
+        st_rot,
+        tet_v + jnp.array([2.0, 2.0, 2.0]),
+        tet_f,
+        thickness=0.1,
+        rigid=True,
+        filled=False,
+        ang_vel=jnp.array([0.0, 0.0, 1.0]),
+        species_id=1,
+    )
+    sy_rot = jdem.System.create(
+        state=st_rot,
+        dt=1e-3,
+        force_model=router_sf,
+        mat_table=mat,
+        collider_type="NeighborList",
+        collider_kw={"cutoff": 0.8, "skin": 0.3, "max_neighbors": 32},
+    )
+    _, sy_rot = jdem.System.step(st_rot, sy_rot, n=20)
+    assert int(sy_rot.collider.n_build_times) == 1
+
+    # 3. 2D + shared-vertex 3D ForceRouter(CS + SF + FF) Pallas vs Pure-JAX parity.
+    if not is_pallas_enabled():
+        return
+
+    st_2d = jdem.State.create(
+        pos=jnp.array([[0.5, 0.25], [1.05, 0.25], [2.5, 0.5]]),
+        rad=jnp.array([0.3, 0.3, 0.3]),
+        vel=jnp.array([[0.2, -0.3], [-0.1, -0.2], [0.0, 0.0]]),
+    )
+    st_2d = jdem.State.add_facet(
+        st_2d,
+        jnp.array([[0.0, 0.0], [2.0, 0.0]]),
+        thickness=0.1,
+        rigid=True,
+        species_id=1,
+    )
+    st_2d = jdem.State.add_facet(
+        st_2d,
+        jnp.array([[0.2, 0.12], [1.8, 0.12]]),
+        thickness=0.1,
+        rigid=True,
+        species_id=1,
+    )
+    router_all = ForceRouter.from_dict(
+        2,
+        {
+            (0, 0): CundallStrackForce(),
+            (0, 1): SphereFacetSpringForce(),
+            (1, 1): FacetFacetSpringForce(),
+        },
+    )
+    sy_2d = jdem.System.create(
+        state=st_2d,
+        dt=1e-3,
+        force_model=router_all,
+        mat_table=mat,
+        collider_type="NeighborList",
+        collider_kw={"cutoff": 0.8, "skin": 0.2, "max_neighbors": 16},
+    )
+
+    # Shared-vertex 3D mesh (slots=3) with active sphere-facet & facet-facet contacts.
+    st_3d = jdem.State.create(
+        pos=jnp.array([[0.45, 0.3, 0.15], [0.95, 0.3, 0.15]]),
+        rad=jnp.array([0.3, 0.3]),
+        vel=jnp.array([[0.1, 0.0, -0.2], [-0.1, 0.0, -0.2]]),
+    )
+    tet_a = jdem.State.add_contact_facets(
+        jdem.State.create(
+            pos=tet_v,
+            rad=jnp.full(4, 0.1),
+            clump_id=jnp.zeros(4, dtype=int),
+            species_id=jnp.ones(4, dtype=int),
+        ),
+        tet_f,
+    )
+    tet_b = jdem.State.add_contact_facets(
+        jdem.State.create(
+            pos=tet_v + jnp.array([0.0, 0.0, 0.85]),
+            rad=jnp.full(4, 0.1),
+            clump_id=jnp.zeros(4, dtype=int),
+            species_id=jnp.ones(4, dtype=int),
+        ),
+        tet_f,
+    )
+    st_3d = jdem.State.merge(jdem.State.merge(st_3d, tet_a), tet_b)
+    sy_3d = jdem.System.create(
+        state=st_3d,
+        dt=1e-3,
+        force_model=router_all,
+        mat_table=mat,
+        collider_type="NeighborList",
+        collider_kw={"cutoff": 0.8, "skin": 0.2, "max_neighbors": 16},
+    )
+
+    with pallas_enabled(True):
+        assert can_use_pallas_csr_forces(
+            st_2d, sy_2d, advance_history=True, quasistatic=False
+        )
+        assert can_use_pallas_csr_forces(
+            st_3d, sy_3d, advance_history=True, quasistatic=False
+        )
+        s2_p, _ = jdem.System.step(st_2d, sy_2d, n=3)
+        s3_p, _ = jdem.System.step(st_3d, sy_3d, n=2)
+    with pallas_enabled(False):
+        s2_j, _ = jdem.System.step(st_2d, sy_2d, n=3)
+        s3_j, _ = jdem.System.step(st_3d, sy_3d, n=2)
+
+    assert float(jnp.max(jnp.abs(s2_j.force))) > 0.0
+    assert float(jnp.max(jnp.abs(s3_j.force))) > 0.0
+    _assert_close_pair(s2_p.force, s2_j.force, "2D facet router force")
+    _assert_close_pair(s2_p.torque, s2_j.torque, "2D facet router torque")
+    _assert_close_pair(s3_p.force, s3_j.force, "3D shared facet router force")
+    _assert_close_pair(s3_p.torque, s3_j.torque, "3D shared facet router torque")

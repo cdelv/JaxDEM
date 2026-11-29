@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
-from . import ForceModel
+from . import ForceModel, _union_search_aabbs
 
 if TYPE_CHECKING:
     from ..state import State
@@ -93,6 +93,12 @@ class LawCombiner(ForceModel):
             sub_system = dataclasses.replace(system, force_model=law)
             radii = jnp.maximum(radii, law.search_radii(state, sub_system))
         return radii
+
+    def search_aabbs(
+        self, state: State, system: System
+    ) -> tuple[jax.Array, jax.Array] | None:
+        """Union of per-primitive AABBs when any contained law supplies them."""
+        return _union_search_aabbs(state, system, [(law, None) for law in self.laws])
 
     @staticmethod
     @jax.jit(static_argnames=("advance_history", "quasistatic"), inline=True)

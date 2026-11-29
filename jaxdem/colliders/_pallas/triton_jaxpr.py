@@ -29,6 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.extend.core import Jaxpr, Literal, Var
 
+from .config import shape_dtype
 from .refs import ArgPack, RefView, store1, triton_rint
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -57,6 +58,7 @@ _ELEMENTWISE_PRIMS: frozenset[str] = frozenset(
         "atanh",
         "cbrt",
         "ceil",
+        "clamp",
         "clz",
         "cos",
         "cosh",
@@ -343,6 +345,9 @@ def _compile_jaxpr(
     mem_counter = 0
 
     for idx, leaf in enumerate(flat_inputs):
+        if not hasattr(leaf, "shape") or not hasattr(leaf, "dtype"):
+            in_aval: Any = closed.jaxpr.invars[idx].aval
+            leaf = jnp.asarray(leaf, dtype=in_aval.dtype)
         shape = tuple(leaf.shape)
         dtype = leaf.dtype
         if idx in arg_indices:
@@ -758,6 +763,25 @@ def _eval_scatter(
     return _reg(operand.shape, operand.dtype, out_elems)
 
 
+def _count_jaxpr_eqns(jaxpr: Any, limit: int = 17) -> int:
+    """Count equations recursively (stopping once ``limit`` is reached)."""
+    total = 0
+    for eqn in jaxpr.eqns:
+        total += 1
+        if total >= limit:
+            return total
+        sub = eqn.params.get("jaxpr") or eqn.params.get("call_jaxpr")
+        if sub is not None:
+            total += _count_jaxpr_eqns(getattr(sub, "jaxpr", sub), limit - total)
+            if total >= limit:
+                return total
+        for br in eqn.params.get("branches", ()):
+            total += _count_jaxpr_eqns(br.jaxpr, limit - total)
+            if total >= limit:
+                return total
+    return total
+
+
 def _eval_subjaxpr(
     sub: Any,
     args: list[_MemView | _RegTensor],
@@ -819,6 +843,29 @@ def _eval_eqns(
                 sub, args, rv, load_mask, block, load_cache, arg_nn
             )
 
+        elif name == "call_hi_primitive":
+            hi_prim = params.get("_prim")
+            expand = getattr(hi_prim, "expand", None)
+            if expand is None:
+                raise _UnsupportedTritonOp(f"unsupported hi primitive: {hi_prim}")
+            in_avals_hi: list[Any] = [v.aval for v in eqn.invars]
+            sample = [shape_dtype(tuple(a.shape), a.dtype) for a in in_avals_hi]
+            in_tree = getattr(hi_prim, "in_tree", None)
+            try:
+                if in_tree is not None:
+                    sub = jax.make_jaxpr(
+                        lambda *flat: expand(
+                            *jax.tree_util.tree_unflatten(in_tree, flat)
+                        )
+                    )(*sample)
+                else:
+                    sub = jax.make_jaxpr(expand)(*sample)
+            except Exception as exc:
+                raise _UnsupportedTritonOp(
+                    f"call_hi_primitive {hi_prim}: {exc}"
+                ) from exc
+            outs = _eval_subjaxpr(sub, args, rv, load_mask, block, load_cache, None)
+
         elif name == "cond":
             branches: tuple[Any, ...] = params["branches"]
             if len(branches) > _MAX_COND_BRANCHES:
@@ -837,7 +884,9 @@ def _eval_eqns(
             for b_i, br in enumerate(branches):
                 br_mask = load_mask & (which_i == b_i)
                 br_cache = dict(load_cache) if load_cache is not None else None
-                if len(br.jaxpr.eqns) > 16 and not isinstance(rv, _DryRunRefView):
+                if _count_jaxpr_eqns(br.jaxpr) > 16 and not isinstance(
+                    rv, _DryRunRefView
+                ):
                     out_avals_br: list[Any] = [v.aval for v in br.jaxpr.outvars]
                     out_shapes_br = [tuple(a.shape) for a in out_avals_br]
                     out_dtypes_br = [a.dtype for a in out_avals_br]
@@ -901,46 +950,114 @@ def _eval_eqns(
 
         elif name == "scan":
             length = int(params["length"])
-            if length > _MAX_UNROLL_SCAN or params.get("reverse", False):
-                raise _UnsupportedTritonOp("unsupported scan")
-            nc, nk = int(params["num_consts"]), int(params["num_carry"])
+            if params.get("reverse", False):
+                raise _UnsupportedTritonOp("unsupported reverse scan")
+            if "num_consts" in params:
+                nc, nk = int(params["num_consts"]), int(params["num_carry"])
+            else:
+                consts_ft, carry_ft, _ = params["ft_in"].elts
+                nc, nk = len(consts_ft), len(carry_ft)
             scan_consts = args[:nc]
             carry = [_materialize(a, rv) for a in args[nc : nc + nk]]
             xs_args = args[nc + nk :]
-            ys_list: list[list[_RegTensor]] = [[] for _ in range(len(eqn.outvars) - nk)]
-            for step in range(length):
-                xs_step: list[_MemView | _RegTensor] = [
-                    _MemView(
-                        x.ref_name,
-                        x.shape[1:],
-                        x.strides[1:],
-                        x.offset + step * x.strides[0],
-                        x.dtype,
-                        x.is_bool,
-                    )
-                    if isinstance(x, _MemView)
-                    else _RegTensor(x.dtype, x.lanes[step])
-                    for x in xs_args
-                ]
-                step_outs = _eval_subjaxpr(
-                    params["jaxpr"], scan_consts + carry + xs_step, rv, load_mask, block
+            carry_only = len(xs_args) == 0 and len(eqn.outvars) == nk
+            use_runtime_loop = (
+                carry_only
+                and length > 1
+                and (
+                    length > _MAX_UNROLL_SCAN
+                    or _count_jaxpr_eqns(params["jaxpr"].jaxpr) > 16
                 )
-                carry = [_materialize(o, rv) for o in step_outs[:nk]]
-                for y_i, o in enumerate(step_outs[nk:]):
-                    ys_list[y_i].append(_materialize(o, rv))
-            outs = list(carry)
-            for y_i, y_steps in enumerate(ys_list):
-                out_s = tuple(out_avals[nk + y_i].shape)
-                _check_reg_size(out_s)
-                if y_steps:
-                    outs.append(
-                        _RegTensor(
-                            y_steps[0].dtype,
-                            np.stack([y.lanes for y in y_steps], axis=0),
-                        )
+            )
+            if not carry_only and length > _MAX_UNROLL_SCAN:
+                raise _UnsupportedTritonOp("unsupported scan")
+            if use_runtime_loop:
+                if isinstance(rv, _DryRunRefView):
+                    dry_in: list[_MemView | _RegTensor] = [*scan_consts, *carry]
+                    step_outs = _eval_subjaxpr(
+                        params["jaxpr"], dry_in, rv, load_mask, block
                     )
+                    outs = [_materialize(o, rv) for o in step_outs[:nk]]
                 else:
-                    outs.append(_reg(out_s, out_avals[nk + y_i].dtype, []))
+                    carry_shapes = [c.shape for c in carry]
+                    carry_dtypes = [c.dtype for c in carry]
+                    init_flat = tuple(
+                        _as_block(e, block) for c in carry for e in c.flat()
+                    )
+
+                    def _scan_body(
+                        _step: jax.Array,
+                        flat_c: tuple[jax.Array, ...],
+                        _sub: Any = params["jaxpr"],
+                        _consts: list[_MemView | _RegTensor] = scan_consts,
+                        _shapes: list[tuple[int, ...]] = carry_shapes,
+                        _dtypes: list[Any] = carry_dtypes,
+                        _nk: int = nk,
+                    ) -> tuple[jax.Array, ...]:
+                        cur_carry: list[_MemView | _RegTensor] = []
+                        pos_c = 0
+                        for s, dt in zip(_shapes, _dtypes):
+                            cnt = math.prod(s)
+                            cur_carry.append(
+                                _reg(s, dt, list(flat_c[pos_c : pos_c + cnt]))
+                            )
+                            pos_c += cnt
+                        step_outs = _eval_subjaxpr(
+                            _sub, _consts + cur_carry, rv, load_mask, block
+                        )
+                        next_carry = [_materialize(o, rv) for o in step_outs[:_nk]]
+                        return tuple(
+                            _as_block(e, block) for c in next_carry for e in c.flat()
+                        )
+
+                    final_flat = jax.lax.fori_loop(0, length, _scan_body, init_flat)
+                    outs = []
+                    pos_c = 0
+                    for s, dt in zip(carry_shapes, carry_dtypes):
+                        cnt = math.prod(s)
+                        outs.append(_reg(s, dt, list(final_flat[pos_c : pos_c + cnt])))
+                        pos_c += cnt
+            else:
+                ys_list: list[list[_RegTensor]] = [
+                    [] for _ in range(len(eqn.outvars) - nk)
+                ]
+                for step in range(length):
+                    xs_step: list[_MemView | _RegTensor] = [
+                        _MemView(
+                            x.ref_name,
+                            x.shape[1:],
+                            x.strides[1:],
+                            x.offset + step * x.strides[0],
+                            x.dtype,
+                            x.is_bool,
+                        )
+                        if isinstance(x, _MemView)
+                        else _RegTensor(x.dtype, x.lanes[step])
+                        for x in xs_args
+                    ]
+                    step_outs = _eval_subjaxpr(
+                        params["jaxpr"],
+                        scan_consts + carry + xs_step,
+                        rv,
+                        load_mask,
+                        block,
+                    )
+                    carry = [_materialize(o, rv) for o in step_outs[:nk]]
+                    for y_i, o in enumerate(step_outs[nk:]):
+                        ys_list[y_i].append(_materialize(o, rv))
+                outs = list(carry)
+                for y_i, y_steps in enumerate(ys_list):
+                    out_s = tuple(out_avals[nk + y_i].shape)
+                    _check_reg_size(out_s)
+                    if y_steps:
+                        outs.append(
+                            _RegTensor(
+                                y_steps[0].dtype,
+                                np.stack([y.lanes for y in y_steps], axis=0),
+                            )
+                        )
+                    else:
+                        outs.append(_reg(out_s, out_avals[nk + y_i].dtype, []))
 
         elif name == "stop_gradient":
             outs = [args[0]]
@@ -1454,18 +1571,21 @@ def eval_force_pair(
     *,
     slot: jax.Array | None = None,
     hist_out_ref: Any = None,
+    hist_offset: int = 0,
+    hist_stride: int | None = None,
 ) -> tuple[tuple[jax.Array, ...], tuple[jax.Array, ...]]:
     """Evaluate one neighbor pair using hoisted ``pre_env``; update history lazily."""
     block = int(j_reg.shape[0])
     jaxpr = spec.compiled.closed_jaxpr.jaxpr
     env = dict(pre_env)
+    h_stride = spec.hist_width if hist_stride is None else hist_stride
 
     env[jaxpr.invars[1]] = _reg_scalar(j_reg.dtype, j_reg)
     h_bind = spec.compiled.in_bindings[2]
     h_in_elems: list[jax.Array] = []
     if spec.has_history:
         if slot is not None and rv.has("hist"):
-            h_base = slot * spec.hist_width
+            h_base = slot * h_stride + hist_offset
             h_in_elems = [
                 rv.load1(
                     "hist",
@@ -1522,7 +1642,7 @@ def eval_force_pair(
         for old_c, new_c in zip(h_in_elems, h_new):
             changed = changed | (new_c != old_c)
         write_mask = valid & changed
-        h_base = slot * spec.hist_width
+        h_base = slot * h_stride + hist_offset
 
         def _write_hist() -> None:
             for c, val in enumerate(h_new):

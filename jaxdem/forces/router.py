@@ -9,11 +9,12 @@ import jax.numpy as jnp
 
 import dataclasses
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
-from . import ForceModel
+from . import ForceModel, _union_search_aabbs
 from .law_combiner import LawCombiner
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -114,6 +115,22 @@ class ForceRouter(ForceModel):
                 radii = jnp.maximum(radii, law.search_radii(state, sub_system))
         return radii
 
+    def search_aabbs(
+        self, state: State, system: System
+    ) -> tuple[jax.Array, jax.Array] | None:
+        """Species-aware union of per-primitive AABBs when any routable law supplies them."""
+        S = len(self.table)
+        sp = state.species_id
+        entries: list[tuple[ForceModel, jax.Array | None]] = []
+        for a in range(S):
+            for b in range(a, S):
+                law = self.table[a][b]
+                if isinstance(law, LawCombiner) and len(law.laws) == 0:
+                    continue
+                sp_mask = (sp == a) if a == b else ((sp == a) | (sp == b))
+                entries.append((law, sp_mask))
+        return _union_search_aabbs(state, system, entries)
+
     @staticmethod
     @jax.jit(static_argnames=("advance_history", "quasistatic"), inline=True)
     @partial(jax.named_call, name="ForceRouter.force")
@@ -136,39 +153,96 @@ class ForceRouter(ForceModel):
         lo, hi = jnp.minimum(si, sj), jnp.maximum(si, sj)
         idx = lo * (2 * S - 1 - lo) // 2 + hi
 
-        f_results: list[jax.Array] = []
-        t_results: list[jax.Array] = []
-        history_parts: list[jax.Array] = []
-        has_history = history.shape[-1] > 0
+        entries: list[tuple[ForceModel, tuple[int, ...], int, int]] = []
         offset = 0
-
         for a in range(S):
             for b in range(a, S):
                 law = router.table[a][b]
                 child_shape = law.history_shape(pos.shape[-1])
                 width = math.prod(child_shape)
-                h_flat = history[..., offset : offset + width]
-                h_ab = h_flat.reshape((*history.shape[:-1], *child_shape))
-                sys_law = dataclasses.replace(system, force_model=law)
-                f, t, nh = law.force(
-                    i,
-                    j,
-                    pos,
-                    state,
-                    sys_law,
-                    h_ab,
-                    advance_history=advance_history,
-                    quasistatic=quasistatic,
-                )
-
-                f_results.append(jnp.asarray(f, dtype=float))
-                t_results.append(jnp.asarray(t, dtype=float))
-
-                if has_history and width > 0:
-                    mask = (lo == a) & (hi == b)
-                    nh_flat = nh.reshape((*history.shape[:-1], width))
-                    history_parts.append(jnp.where(mask[..., None], nh_flat, h_flat))
+                entries.append((law, child_shape, offset, width))
                 offset += width
+        has_history = history.shape[-1] > 0
+
+        if jnp.ndim(idx) == 0 and len(entries) > 1:
+
+            def _make_branch(
+                law: ForceModel,
+                child_shape: tuple[int, ...],
+                off: int,
+                width: int,
+            ) -> Callable[[None], tuple[jax.Array, jax.Array, jax.Array]]:
+                def _branch(_: None) -> tuple[jax.Array, jax.Array, jax.Array]:
+                    h_ab = history[..., off : off + width].reshape(
+                        (*history.shape[:-1], *child_shape)
+                    )
+                    sys_law = dataclasses.replace(system, force_model=law)
+                    f, t, nh = law.force(
+                        i,
+                        j,
+                        pos,
+                        state,
+                        sys_law,
+                        h_ab,
+                        advance_history=advance_history,
+                        quasistatic=quasistatic,
+                    )
+                    f_out = jnp.asarray(f, dtype=float)
+                    t_out = jnp.asarray(t, dtype=float)
+                    if not has_history or width == 0:
+                        return f_out, t_out, history
+                    nh_flat = nh.reshape((*history.shape[:-1], width)).astype(
+                        history.dtype
+                    )
+                    parts: list[jax.Array] = []
+                    if off > 0:
+                        parts.append(history[..., :off])
+                    parts.append(nh_flat)
+                    if off + width < history.shape[-1]:
+                        parts.append(history[..., off + width :])
+                    new_h = (
+                        parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=-1)
+                    )
+                    return f_out, t_out, new_h
+
+                return _branch
+
+            branches = tuple(
+                _make_branch(law, cshape, off, width)
+                for law, cshape, off, width in entries
+            )
+            return jax.lax.switch(idx, branches, None)
+
+        f_results: list[jax.Array] = []
+        t_results: list[jax.Array] = []
+        history_parts: list[jax.Array] = []
+
+        for (law, child_shape, off, width), (a, b) in zip(
+            entries,
+            ((a, b) for a in range(S) for b in range(a, S)),
+            strict=True,
+        ):
+            h_flat = history[..., off : off + width]
+            h_ab = h_flat.reshape((*history.shape[:-1], *child_shape))
+            sys_law = dataclasses.replace(system, force_model=law)
+            f, t, nh = law.force(
+                i,
+                j,
+                pos,
+                state,
+                sys_law,
+                h_ab,
+                advance_history=advance_history,
+                quasistatic=quasistatic,
+            )
+
+            f_results.append(jnp.asarray(f, dtype=float))
+            t_results.append(jnp.asarray(t, dtype=float))
+
+            if has_history and width > 0:
+                mask = (lo == a) & (hi == b)
+                nh_flat = nh.reshape((*history.shape[:-1], width))
+                history_parts.append(jnp.where(mask[..., None], nh_flat, h_flat))
 
         idx_f = idx
         if jnp.ndim(idx) > 0:

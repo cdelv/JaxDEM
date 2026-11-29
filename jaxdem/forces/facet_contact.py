@@ -533,24 +533,120 @@ def facet_search_radii(state: State, system: System) -> jax.Array:
     """Bound each contact primitive from its current search-key position.
 
     Recompute the union of all incident flexible facets from their vertices.
+    Rigid facets whose vertices share a clump frame use body-frame ``pos_p``
+    offsets so rotation introduces no float32 jitter in the broad-phase bound.
     ``_rad`` remains a conservative user-supplied lower bound on search extent,
     not thickness. Shared nodes can have facets only in the extra slots.
     """
     pos = state.pos
+    pos_c = state.pos_c
+    pos_p = state.pos_p
+    qw, qxyz = state.q.w, state.q.xyz
+
+    def _slot_extent(indices: jax.Array) -> jax.Array:
+        # indices has shape (N, ..., V) where V == dim.
+        ndim_extra = indices.ndim - 2
+        expand = (slice(None),) + (None,) * (ndim_extra + 1) + (slice(None),)
+        delta_world = system.domain._displacement(pos[indices], pos[expand], system)
+        extent_world = jnp.max(norm(delta_world), axis=-1)
+        same_pos_c = jnp.all(pos_c[indices] == pos_c[expand], axis=(-2, -1))
+        same_qw = jnp.all(qw[indices] == qw[expand], axis=(-2, -1))
+        same_qxyz = jnp.all(qxyz[indices] == qxyz[expand], axis=(-2, -1))
+        rigid_frame = same_pos_c & same_qw & same_qxyz
+        extent_body = jnp.max(norm(pos_p[indices] - pos_p[expand]), axis=-1)
+        return jnp.where(rigid_frame, extent_body, extent_world)
+
     indices = jnp.maximum(state.facet_vertices, 0)
-    delta = system.domain._displacement(pos[indices], pos[:, None, :], system)
-    extent = jnp.max(norm(delta), axis=-1)
+    extent = _slot_extent(indices)
     thickness = jnp.max(state.rad[indices], axis=-1)
     bound = jnp.where(state.facet_id >= 0, extent + thickness, state.rad)
     if state.facet_ids_extra.shape[-1]:
         extra_indices = jnp.maximum(state.facet_vertices_extra, 0)
-        extra_delta = system.domain._displacement(
-            pos[extra_indices], pos[:, None, None, :], system
-        )
-        extra_extent = jnp.max(norm(extra_delta), axis=-1)
+        extra_extent = _slot_extent(extra_indices)
         extra_thickness = jnp.max(state.rad[extra_indices], axis=-1)
         extra_bound = jnp.where(
             state.facet_ids_extra >= 0, extra_extent + extra_thickness, 0.0
         )
         bound = jnp.maximum(bound, jnp.max(extra_bound, axis=-1))
     return jnp.maximum(state._rad, bound)
+
+
+@jax.jit(inline=True, static_argnames=("rigid_primary_only",))
+def facet_search_aabbs(
+    state: State, system: System, *, rigid_primary_only: bool = False
+) -> tuple[jax.Array, jax.Array]:
+    """Return tight per-particle AABBs ``(center, half_extent)`` for facet contacts.
+
+    Each facet key's AABB spans all vertices of its incident active facets plus
+    contact thickness (and any extra user-supplied ``state._rad`` margin), in
+    minimum-image coordinates anchored at ``state.pos[i]``. Non-facet spheres
+    receive ``(pos, max(rad, _rad))``. When ``rigid_primary_only=True``,
+    non-primary vertices of rigid facets receive ``-inf`` half-extents so
+    broad-phase builders skip keys that cannot produce contacts.
+    """
+    pos = state.pos
+    n, dim = pos.shape[0], pos.shape[-1]
+    dtype = pos.dtype
+    inf_arr = jnp.full((n, dim), jnp.inf, dtype=dtype)
+    ninf_arr = jnp.full((n, dim), -jnp.inf, dtype=dtype)
+    iota = jnp.arange(n)
+
+    def _slot_box(
+        indices: jax.Array, face_ids: jax.Array
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        ndim_extra = indices.ndim - 2
+        expand_pos = (slice(None),) + (None,) * (ndim_extra + 1) + (slice(None),)
+        delta = system.domain._displacement(pos[indices], pos[expand_pos], system)
+        v_lo = jnp.min(delta, axis=-2)
+        v_hi = jnp.max(delta, axis=-2)
+        extent = jnp.max(norm(delta), axis=-1)
+        thickness = jnp.max(state.rad[indices], axis=-1)
+        # Preserve any explicit user safety_factor / _rad margin above the exact extent.
+        rad_expand = (slice(None),) + (None,) * ndim_extra
+        extra_pad = jnp.maximum(
+            jnp.asarray(0.0, dtype=dtype),
+            state._rad[rad_expand] - (extent + thickness),
+        )
+        pad = (thickness + extra_pad)[..., None]
+        active = face_ids >= 0
+        if rigid_primary_only:
+            is_rigid = jnp.all(
+                state.clump_id[indices] == state.clump_id[indices[..., 0:1]], axis=-1
+            )
+            is_primary = iota[rad_expand] == jnp.min(indices, axis=-1)
+            active = active & (~is_rigid | is_primary)
+        return v_lo - pad, v_hi + pad, active
+
+    # Start with non-facet spheres (neither primary nor extra facet slots).
+    has_primary_face = state.facet_id >= 0
+    has_extra_face = (
+        jnp.any(state.facet_ids_extra >= 0, axis=-1)
+        if state.facet_ids_extra.shape[-1]
+        else jnp.zeros((n,), dtype=bool)
+    )
+    is_sphere = ~(has_primary_face | has_extra_face)
+    sphere_r = jnp.maximum(state._rad, state.rad)[:, None]
+
+    lo = jnp.where(is_sphere[:, None], -sphere_r, inf_arr)
+    hi = jnp.where(is_sphere[:, None], sphere_r, ninf_arr)
+    any_active = is_sphere
+
+    p_lo, p_hi, p_act = _slot_box(jnp.maximum(state.facet_vertices, 0), state.facet_id)
+    lo = jnp.where(p_act[:, None], jnp.minimum(lo, p_lo), lo)
+    hi = jnp.where(p_act[:, None], jnp.maximum(hi, p_hi), hi)
+    any_active = any_active | p_act
+
+    if state.facet_ids_extra.shape[-1]:
+        e_lo, e_hi, e_act = _slot_box(
+            jnp.maximum(state.facet_vertices_extra, 0), state.facet_ids_extra
+        )
+        e_lo_m = jnp.where(e_act[..., None], e_lo, jnp.inf)
+        e_hi_m = jnp.where(e_act[..., None], e_hi, -jnp.inf)
+        e_any = jnp.any(e_act, axis=-1)
+        lo = jnp.where(e_any[:, None], jnp.minimum(lo, jnp.min(e_lo_m, axis=-2)), lo)
+        hi = jnp.where(e_any[:, None], jnp.maximum(hi, jnp.max(e_hi_m, axis=-2)), hi)
+        any_active = any_active | e_any
+
+    center = jnp.where(any_active[:, None], pos + 0.5 * (lo + hi), pos)
+    half = jnp.where(any_active[:, None], 0.5 * (hi - lo), ninf_arr)
+    return center, half

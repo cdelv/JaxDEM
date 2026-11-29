@@ -552,6 +552,22 @@ def _dense_sorted_traverse(
     )
 
 
+def _query_aabb_bounds(
+    state: State, system: System, pos: jax.Array
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return per-particle ``(center, half_extent, lo, hi)`` for loose-cell AABB pruning."""
+    aabbs = system.force_model.search_aabbs(state, system)
+    if aabbs is not None:
+        q_center, q_half = aabbs
+        active_k = q_half[:, 0] >= 0.0
+        m_lo = jnp.where(active_k[:, None], q_center - q_half, jnp.inf)
+        m_hi = jnp.where(active_k[:, None], q_center + q_half, -jnp.inf)
+        return q_center, q_half, m_lo, m_hi
+    search_rad = system.force_model.search_radii(state, system)
+    q_half = jnp.broadcast_to(search_rad[:, None], pos.shape)
+    return pos, q_half, pos - search_rad[:, None], pos + search_rad[:, None]
+
+
 @jax.jit(inline=True, static_argnames=("pair_fn", "prune_cells"))
 def _traverse_pairs_legacy(
     state: State,
@@ -585,12 +601,8 @@ def _traverse_pairs_legacy(
     # Shear-periodic domains skip orthogonal loose-cell AABB pruning.
     prune = prune_cells and not hasattr(system.domain, "gamma")
     if prune:
-        search_rad = system.force_model.search_radii(state, system)
-        cell_center, cell_half = _loose_cell_aabbs(
-            (pos - search_rad[:, None])[perm],
-            (pos + search_rad[:, None])[perm],
-            p_cell_hash,
-        )
+        q_center, q_half, m_lo, m_hi = _query_aabb_bounds(state, system, pos)
+        cell_center, cell_half = _loose_cell_aabbs(m_lo[perm], m_hi[perm], p_cell_hash)
 
     def per_particle(
         orig_idx: jax.Array,
@@ -604,10 +616,14 @@ def _traverse_pairs_legacy(
             if prune:
                 safe_start = jnp.minimum(start_idx, N - 1)
                 dr_cell = system.domain.displacement(
-                    pos[orig_idx], cell_center[safe_start], system
+                    q_center[orig_idx], cell_center[safe_start], system
                 )
-                aabb_overlap = jnp.all(
-                    jnp.abs(dr_cell) <= search_rad[orig_idx] + cell_half[safe_start]
+                aabb_overlap = (
+                    (q_half[orig_idx, 0] >= 0.0)
+                    & (cell_half[safe_start, 0] >= 0.0)
+                    & jnp.all(
+                        jnp.abs(dr_cell) <= q_half[orig_idx] + cell_half[safe_start]
+                    )
                 )
                 cell_overlap = (
                     (start_idx < N)
@@ -695,12 +711,14 @@ def _traverse_shared_pairs(
     present = (starts < n) & (hashes[safe] == targets)
     ends = jnp.where(present, _sorted_cell_run_ends(hashes)[safe], starts)
     if prune_cells and not hasattr(system.domain, "gamma"):
-        radii = system.force_model.search_radii(state, system)
-        center, half = _loose_cell_aabbs(
-            (pos - radii[:, None])[perm], (pos + radii[:, None])[perm], hashes
+        q_center, q_half, m_lo, m_hi = _query_aabb_bounds(state, system, pos)
+        center, half = _loose_cell_aabbs(m_lo[perm], m_hi[perm], hashes)
+        delta = system.domain.displacement(q_center[:, None, :], center[safe], system)
+        overlap = (
+            (q_half[:, None, 0] >= 0.0)
+            & (half[safe, 0] >= 0.0)
+            & jnp.all(jnp.abs(delta) <= q_half[:, None, :] + half[safe], axis=-1)
         )
-        delta = system.domain.displacement(pos[:, None, :], center[safe], system)
-        overlap = jnp.all(jnp.abs(delta) <= radii[:, None, None] + half[safe], axis=-1)
         ends = jnp.where(overlap, ends, starts)
 
     def body(step: jax.Array, accumulators: Any, operands: Any) -> Any:

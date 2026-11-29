@@ -34,6 +34,7 @@ from ._partition import (
     _loose_cell_aabbs,
     _neighbor_hashes_from_coords,
     _prepare_dense_grid,
+    _shared_all,
     _shared_max,
     _sorted_cell_run_ends,
     _vec_sum,
@@ -267,15 +268,18 @@ def build_pairs(
     *,
     search_radii: Any | None = None,
     skin: Any = 0.0,
+    search_aabbs: tuple[Any, Any] | None = None,
 ) -> tuple[Any, ...]:
-    """Build pairs within a scalar search bound and optional per-pair reaches."""
+    """Build pairs within a scalar search bound and optional per-pair reaches/AABBs."""
     from ._static_cell import _search_neighbor_pairs
 
     if _uses_static_tiles(system.collider):
         return _search_neighbor_pairs(
             state, system, cutoff, capacity, search_radii, skin
         )
-    return _search_pairs(state, system, cutoff, capacity, search_radii, skin)
+    return _search_pairs(
+        state, system, cutoff, capacity, search_radii, skin, search_aabbs=search_aabbs
+    )
 
 
 @jax.jit
@@ -314,6 +318,10 @@ def _search_pair_candidates(
         search_radii,
         search_radii_s,
         skin,
+        aabb_c,
+        aabb_h,
+        aabb_c_s,
+        aabb_h_s,
     ) = data
     n = perm.shape[0]
     indices = cursor[..., None] + jnp.arange(4)
@@ -326,6 +334,18 @@ def _search_pair_candidates(
     if search_radii is not None:
         reach = search_radii[src, None, None] + search_radii_s[safe] + skin
         valid &= distance_sq <= reach**2
+    if aabb_c is not None and aabb_h is not None:
+        dr_ab = system.domain.displacement(
+            aabb_c[src, None, None, :], aabb_c_s[safe], system
+        )
+        valid &= (
+            (aabb_h[src, None, None, 0] >= 0.0)
+            & (aabb_h_s[safe, 0] >= 0.0)
+            & jnp.all(
+                jnp.abs(dr_ab) <= aabb_h[src, None, None, :] + aabb_h_s[safe] + skin,
+                axis=-1,
+            )
+        )
     valid &= valid_interaction_mask(
         clumps_s[safe],
         clumps[src, None, None],
@@ -467,24 +487,35 @@ def _search_pairs(
     capacity: int | None,
     search_radii: Any | None,
     skin: Any,
+    *,
+    search_aabbs: tuple[Any, Any] | None = None,
 ) -> tuple[Any, ...]:
     """Keep scalar search and share traversal for explicit environment batches."""
     compact = _compact_search_inputs(state, system)
     if compact is None:
         # Custom domains can read any full-system field through their methods.
-        return _search_pairs_scalar(state, system, cutoff, capacity, search_radii, skin)
+        return _search_pairs_scalar(
+            state, system, cutoff, capacity, search_radii, skin, search_aabbs
+        )
     state, system = compact
     # Search outputs are discrete. The later force evaluation reads the original
     # differentiable state and system, outside this custom batching boundary.
-    state, system, cutoff, search_radii, skin = jax.tree.map(
-        jax.lax.stop_gradient, (state, system, cutoff, search_radii, skin)
+    state, system, cutoff, search_radii, skin, search_aabbs = jax.tree.map(
+        jax.lax.stop_gradient, (state, system, cutoff, search_radii, skin, search_aabbs)
     )
 
     @custom_vmap
     def dispatch(
-        state: Any, system: Any, cutoff: Any, search_radii: Any, skin: Any
+        state: Any,
+        system: Any,
+        cutoff: Any,
+        search_radii: Any,
+        skin: Any,
+        search_aabbs: Any,
     ) -> Any:
-        return _search_pairs_scalar(state, system, cutoff, capacity, search_radii, skin)
+        return _search_pairs_scalar(
+            state, system, cutoff, capacity, search_radii, skin, search_aabbs
+        )
 
     @dispatch.def_vmap
     def mapped(
@@ -495,18 +526,21 @@ def _search_pairs(
         cutoff: Any,
         search_radii: Any,
         skin: Any,
+        search_aabbs: Any,
     ) -> Any:
         axes = jax.tree.map(lambda batched: 0 if batched else None, in_batched)
         result = jax.vmap(
-            lambda state, system, cutoff, search_radii, skin: _search_pairs_batched(
-                state, system, cutoff, capacity, search_radii, skin
+            lambda state, system, cutoff, search_radii, skin, search_aabbs: (
+                _search_pairs_batched(
+                    state, system, cutoff, capacity, search_radii, skin, search_aabbs
+                )
             ),
             in_axes=tuple(axes),
             axis_size=axis_size,
-        )(state, system, cutoff, search_radii, skin)
+        )(state, system, cutoff, search_radii, skin, search_aabbs)
         return result, jax.tree.map(lambda _: True, result)
 
-    return dispatch(state, system, cutoff, search_radii, skin)
+    return dispatch(state, system, cutoff, search_radii, skin, search_aabbs)
 
 
 def _prepare_search_partition(
@@ -564,6 +598,7 @@ def _search_pairs_naive(
     capacity: int | None,
     search_radii: Any | None,
     skin: Any,
+    search_aabbs: tuple[Any, Any] | None = None,
 ) -> tuple[Any, ...]:
     """Chunked all-pairs neighbor-list builder for the naive secondary backend."""
     n = state.N
@@ -584,6 +619,20 @@ def _search_pairs_naive(
         if search_radii is not None:
             reach = search_radii[safe_rows, None] + search_radii[None, :] + skin
             valid &= dist_sq <= reach**2
+        if search_aabbs is not None:
+            aabb_c, aabb_h = search_aabbs
+            dr_ab = system.domain.displacement(
+                aabb_c[safe_rows, None, :], aabb_c[None, :, :], system
+            )
+            valid &= (
+                (aabb_h[safe_rows, None, 0] >= 0.0)
+                & (aabb_h[None, :, 0] >= 0.0)
+                & jnp.all(
+                    jnp.abs(dr_ab)
+                    <= aabb_h[safe_rows, None, :] + aabb_h[None, :, :] + skin,
+                    axis=-1,
+                )
+            )
         valid &= valid_interaction_mask(
             state.clump_id[None, :],
             state.clump_id[safe_rows, None],
@@ -646,18 +695,30 @@ def _dense_sorted_search_pairs(
     prune_cells: bool = False,
     tile_capacity: int | None = None,
     fallback_fn: Any,
+    search_aabbs: tuple[Any, Any] | None = None,
+    tail_mask: Any | None = None,
+    n_small: Any | None = None,
 ) -> tuple[Any, ...]:
     """Fast 2-pass dense sorted-grid outer-scan neighbor-list builder.
 
     Avoids ``(N, M)`` stencil/start/end buffers, binary search, ``while_loop``
-    host syncs, and atomic scatter-adds. Falls back cleanly to ``fallback_fn``
-    when the grid is sparse, wraps onto itself, or has ``max_occ > 8``.
+    host syncs, and atomic scatter-adds. When ``tail_mask`` and ``n_small`` are
+    provided, masked large primitives are placed in a contiguous tail bin
+    ``[n_small, N)`` outside the fine cell table and tested directly against all
+    particles (dual-scale broad-phase). Falls back cleanly to ``fallback_fn``
+    when the grid is sparse, wraps onto itself, or exceeds the dense width cap.
     """
     n = state.N
     pos = state.pos
     iota = jax.lax.iota(dtype=int, size=n)
     meta, use_dense = _prepare_dense_grid(
-        pos, system, cell_size, neighbor_mask, iota, prune_cells=prune_cells
+        pos,
+        system,
+        cell_size,
+        neighbor_mask,
+        iota,
+        prune_cells=prune_cells,
+        tail_mask=tail_mask,
     )
     perm = meta.perm
     p_cell_hash = meta.p_cell_hash
@@ -672,6 +733,7 @@ def _dense_sorted_search_pairs(
     do_prune = meta.do_prune
     shear_r = meta.shear_r
     use_compact_shear = meta.use_compact_shear
+    has_tail = n_small is not None
 
     def run_dense(cap: int) -> tuple[Any, ...]:
         pos_s = pos[perm]
@@ -679,6 +741,8 @@ def _dense_sorted_search_pairs(
         clumps_s = state.clump_id[perm]
         bonds_s = state.bond_id[perm]
         search_radii_s = None if search_radii is None else search_radii[perm]
+        aabb_c_s = None if search_aabbs is None else search_aabbs[0][perm]
+        aabb_h_s = None if search_aabbs is None else search_aabbs[1][perm]
         dims_i = grid_dims.astype(int)
         strides_i = grid_strides.astype(int)
         offsets_mask = neighbor_mask.astype(int)
@@ -760,9 +824,24 @@ def _dense_sorted_search_pairs(
                     dr = system.domain.displacement(pos_s[s], pos_s[sk], system)
                     dist_sq = norm2(dr)
                     valid = (slots < tot) & (dist_sq <= cutoff_sq)
+                    if has_tail:
+                        valid = valid & (s < n_small)
                     if search_radii_s is not None:
                         reach = search_radii_s[s] + search_radii_s[sk] + skin
                         valid = valid & (dist_sq <= reach * reach)
+                    if aabb_c_s is not None and aabb_h_s is not None:
+                        dr_ab = system.domain.displacement(
+                            aabb_c_s[s], aabb_c_s[sk], system
+                        )
+                        valid = (
+                            valid
+                            & (aabb_h_s[s, 0] >= 0.0)
+                            & (aabb_h_s[sk, 0] >= 0.0)
+                            & jnp.all(
+                                jnp.abs(dr_ab) <= aabb_h_s[s] + aabb_h_s[sk] + skin,
+                                axis=-1,
+                            )
+                        )
                     valid = valid & valid_interaction_mask(
                         clumps_s[sk],
                         clumps_s[s],
@@ -774,117 +853,341 @@ def _dense_sorted_search_pairs(
 
                 return jax.vmap(one)(b_iota, starts_m, pref_m, totals)
 
-            def build_width(width: int) -> tuple[Any, ...]:
-                if width == 0:
-                    counts = jnp.zeros_like(cell_counts, shape=(n,), dtype=int)
-                    if capacity is None:
-                        return counts, tile_overflow
-                    offsets, pair_overflow = _capacity_offsets(counts, capacity)
-                    return (
-                        jnp.full_like(counts, -1, shape=(capacity,), dtype=int),
-                        offsets,
-                        tile_overflow | pair_overflow,
+            if has_tail:
+                tile_l = 32
+                l_off = jnp.arange(tile_l, dtype=int)
+                row_chunk = min(n, 4096)
+                padded_n = (n + row_chunk - 1) // row_chunk * row_chunk
+                row_batches = jnp.arange(padded_n, dtype=int).reshape(-1, row_chunk)
+
+                def large_pair_mask(
+                    rows_s: Any, lk: Any, lk_ok: Any
+                ) -> tuple[Any, Any]:
+                    safe_r = jnp.minimum(rows_s, n - 1)
+                    safe_l = jnp.minimum(lk, n - 1)
+                    dr = system.domain.displacement(
+                        pos_s[safe_r, None, :], pos_s[None, safe_l, :], system
+                    )
+                    d2 = norm2(dr)
+                    geo = (rows_s[:, None] < n) & lk_ok[None, :] & (d2 <= cutoff_sq)
+                    if search_radii_s is not None:
+                        reach = (
+                            search_radii_s[safe_r, None]
+                            + search_radii_s[None, safe_l]
+                            + skin
+                        )
+                        geo = geo & (d2 <= reach * reach)
+                    if aabb_c_s is not None and aabb_h_s is not None:
+                        dr_ab = system.domain.displacement(
+                            aabb_c_s[safe_r, None, :],
+                            aabb_c_s[None, safe_l, :],
+                            system,
+                        )
+                        geo = (
+                            geo
+                            & (aabb_h_s[safe_r, None, 0] >= 0.0)
+                            & (aabb_h_s[None, safe_l, 0] >= 0.0)
+                            & jnp.all(
+                                jnp.abs(dr_ab)
+                                <= aabb_h_s[safe_r, None, :]
+                                + aabb_h_s[None, safe_l, :]
+                                + skin,
+                                axis=-1,
+                            )
+                        )
+                    ok_fwd = geo & valid_interaction_mask(
+                        clumps_s[None, safe_l],
+                        clumps_s[safe_r, None],
+                        bonds_s[None, safe_l, :],
+                        perm[safe_r, None],
+                        interact_same,
+                    ).astype(bool)
+                    ok_rev = (
+                        geo
+                        & (rows_s[:, None] < n_small)
+                        & valid_interaction_mask(
+                            clumps_s[safe_r, None],
+                            clumps_s[None, safe_l],
+                            bonds_s[safe_r, None, :],
+                            perm[None, safe_l],
+                            interact_same,
+                        ).astype(bool)
+                    )
+                    return ok_fwd, ok_rev
+
+                def count_large_all() -> Any:
+                    def tile_body(carry: tuple[Any, Any]) -> tuple[Any, Any]:
+                        k0, cnt_s = carry
+                        lk = k0 + l_off
+                        lk_ok = lk < n
+
+                        def row_step(acc_l: Any, rows_s: Any) -> tuple[Any, Any]:
+                            ok_fwd, ok_rev = large_pair_mask(rows_s, lk, lk_ok)
+                            return acc_l + ok_rev.sum(axis=0, dtype=int), ok_fwd.sum(
+                                axis=1, dtype=int
+                            )
+
+                        cnt_l_tile, cnt_fwd_chunks = jax.lax.scan(
+                            row_step, jnp.zeros((tile_l,), dtype=int), row_batches
+                        )
+                        cnt_s = cnt_s + cnt_fwd_chunks.reshape(-1)[:n]
+                        w_l = jnp.where(lk_ok, lk, n)
+                        cnt_s = cnt_s.at[w_l].add(cnt_l_tile, mode="drop")
+                        return k0 + tile_l, cnt_s
+
+                    _, cnt_large_s = jax.lax.while_loop(
+                        lambda c: c[0] < n,
+                        tile_body,
+                        (n_small, jnp.zeros((n,), dtype=int)),
+                    )
+                    return cnt_large_s
+
+                def fill_large_all(neighbors: Any, offsets: Any, cursor_s: Any) -> Any:
+                    assert capacity is not None
+                    end_s = offsets[perm + 1]
+
+                    def fill_tile(carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+                        k0, cur_s, nbr = carry
+                        lk = k0 + l_off
+                        lk_ok = lk < n
+                        safe_l = jnp.minimum(lk, n - 1)
+                        dst_l = perm[safe_l]
+
+                        def row_fill(
+                            st_carry: tuple[Any, Any, Any], rows_s: Any
+                        ) -> tuple[tuple[Any, Any, Any], None]:
+                            cur_l, cur_rows, nbr_in = st_carry
+                            safe_r = jnp.minimum(rows_s, n - 1)
+                            ok_fwd, ok_rev = large_pair_mask(rows_s, lk, lk_ok)
+                            r_base = cur_rows[safe_r]
+                            r_end = end_s[safe_r]
+                            rk_f = jnp.cumsum(ok_fwd, axis=1, dtype=int) - 1
+                            w_f = jnp.where(
+                                ok_fwd & (r_base[:, None] + rk_f < r_end[:, None]),
+                                r_base[:, None] + rk_f,
+                                capacity,
+                            )
+                            nbr_in = nbr_in.at[w_f].set(
+                                jnp.broadcast_to(dst_l[None, :], ok_fwd.shape),
+                                unique_indices=True,
+                                mode="drop",
+                            )
+                            inc_r = jnp.where(
+                                rows_s < n, ok_fwd.sum(axis=1, dtype=int), 0
+                            )
+                            w_r_idx = jnp.where(rows_s < n, safe_r, n)
+                            cur_rows = cur_rows.at[w_r_idx].add(inc_r, mode="drop")
+                            l_end = end_s[safe_l]
+                            rk_rev = jnp.cumsum(ok_rev, axis=0, dtype=int) - 1
+                            w_rev = jnp.where(
+                                ok_rev & (cur_l[None, :] + rk_rev < l_end[None, :]),
+                                cur_l[None, :] + rk_rev,
+                                capacity,
+                            )
+                            nbr_in = nbr_in.at[w_rev].set(
+                                jnp.broadcast_to(perm[safe_r][:, None], ok_rev.shape),
+                                unique_indices=True,
+                                mode="drop",
+                            )
+                            cur_l = cur_l + ok_rev.sum(axis=0, dtype=int)
+                            return (cur_l, cur_rows, nbr_in), None
+
+                        init_l_cur = cur_s[safe_l]
+                        (final_l_cur, cur_s, nbr), _ = jax.lax.scan(
+                            row_fill, (init_l_cur, cur_s, nbr), row_batches
+                        )
+                        w_l = jnp.where(lk_ok, safe_l, n)
+                        cur_s = cur_s.at[w_l].set(final_l_cur, mode="drop")
+                        return k0 + tile_l, cur_s, nbr
+
+                    _, _, neighbors = jax.lax.while_loop(
+                        lambda c: c[0] < n, fill_tile, (n_small, cursor_s, neighbors)
+                    )
+                    return neighbors
+
+            widths = (0, 8, 16, 32, 48, 64, 96)
+
+            def _run_within_width(_: Any) -> tuple[Any, ...]:
+                cnt_large_s = count_large_all() if has_tail else None
+
+                def build_width(width: int) -> tuple[Any, ...]:
+                    if width == 0:
+                        cnt_ss_s = jnp.zeros_like(cell_counts, shape=(n,), dtype=int)
+                        cnt_tot_s = (
+                            cnt_ss_s + cnt_large_s
+                            if cnt_large_s is not None
+                            else cnt_ss_s
+                        )
+                        counts = (
+                            jnp.empty_like(cnt_tot_s)
+                            .at[perm]
+                            .set(cnt_tot_s, unique_indices=True)
+                        )
+                        if capacity is None:
+                            return counts, tile_overflow
+                        offsets, pair_overflow = _capacity_offsets(counts, capacity)
+                        nbr = jnp.full_like(counts, -1, shape=(capacity,), dtype=int)
+                        ov = tile_overflow | pair_overflow
+                        return (
+                            (nbr, offsets, ov, offsets[perm])
+                            if has_tail
+                            else (nbr, offsets, ov)
+                        )
+
+                    slots = jax.lax.iota(dtype=int, size=width)
+                    if n <= chunk_size:
+                        assert (
+                            pre_starts is not None
+                            and pre_pref is not None
+                            and pre_totals is not None
+                        )
+                        dst_s, val_s = eval_candidates(
+                            iota, pre_starts, pre_pref, pre_totals, slots
+                        )
+                        cnt_ss_s = val_s.sum(axis=1, dtype=int)
+                        cnt_tot_s = (
+                            cnt_ss_s + cnt_large_s
+                            if cnt_large_s is not None
+                            else cnt_ss_s
+                        )
+                        counts = (
+                            jnp.empty_like(cnt_tot_s)
+                            .at[perm]
+                            .set(cnt_tot_s, unique_indices=True)
+                        )
+                        if capacity is None:
+                            return counts, tile_overflow
+                        offsets, pair_overflow = _capacity_offsets(counts, capacity)
+                        overflow = tile_overflow | pair_overflow
+                        neighbors = jnp.full_like(
+                            counts, -1, shape=(capacity,), dtype=int
+                        )
+                        base_s = offsets[perm]
+                        if capacity == 0:
+                            return (
+                                (neighbors, offsets, overflow, base_s)
+                                if has_tail
+                                else (neighbors, offsets, overflow)
+                            )
+                        end_s = offsets[perm + 1]
+                        ranks = jnp.cumsum(val_s, axis=1, dtype=int) - 1
+                        writes = jnp.where(
+                            val_s & (base_s[:, None] + ranks < end_s[:, None]),
+                            base_s[:, None] + ranks,
+                            capacity,
+                        )
+                        neighbors = neighbors.at[writes].set(
+                            dst_s, unique_indices=True, mode="drop"
+                        )
+                        return (
+                            (neighbors, offsets, overflow, base_s + cnt_ss_s)
+                            if has_tail
+                            else (neighbors, offsets, overflow)
+                        )
+
+                    full = n // chunk_size * chunk_size
+                    iota_g = iota[:full].reshape(-1, chunk_size)
+                    coords_g = coords_s[:full].reshape(
+                        -1, chunk_size, coords_s.shape[-1]
                     )
 
-                slots = jax.lax.iota(dtype=int, size=width)
-                if n <= chunk_size:
-                    assert (
-                        pre_starts is not None
-                        and pre_pref is not None
-                        and pre_totals is not None
+                    def count_chunk(x: tuple[Any, Any]) -> Any:
+                        bi, bc = x
+                        st_c, _, pr_c, tot_c = stencil_prefix_batch(bi, bc)
+                        _, val_c = eval_candidates(bi, st_c, pr_c, tot_c, slots)
+                        return val_c.sum(axis=1, dtype=int)
+
+                    cnt_ss_s = jax.lax.map(count_chunk, (iota_g, coords_g)).reshape(
+                        full
                     )
-                    dst_s, val_s = eval_candidates(
-                        iota, pre_starts, pre_pref, pre_totals, slots
+                    if full < n:
+                        cnt_ss_s = jnp.concatenate(
+                            (cnt_ss_s, count_chunk((iota[full:], coords_s[full:]))),
+                            axis=0,
+                        )
+                    cnt_tot_s = (
+                        cnt_ss_s + cnt_large_s if cnt_large_s is not None else cnt_ss_s
                     )
-                    cnt_s = val_s.sum(axis=1, dtype=int)
                     counts = (
-                        jnp.empty_like(cnt_s).at[perm].set(cnt_s, unique_indices=True)
+                        jnp.empty_like(cnt_tot_s)
+                        .at[perm]
+                        .set(cnt_tot_s, unique_indices=True)
                     )
                     if capacity is None:
                         return counts, tile_overflow
                     offsets, pair_overflow = _capacity_offsets(counts, capacity)
                     overflow = tile_overflow | pair_overflow
                     neighbors = jnp.full_like(counts, -1, shape=(capacity,), dtype=int)
+                    base_all = offsets[perm]
                     if capacity == 0:
-                        return neighbors, offsets, overflow
-                    base_s = offsets[perm]
-                    end_s = offsets[perm + 1]
-                    ranks = jnp.cumsum(val_s, axis=1, dtype=int) - 1
-                    writes = jnp.where(
-                        val_s & (base_s[:, None] + ranks < end_s[:, None]),
-                        base_s[:, None] + ranks,
-                        capacity,
-                    )
-                    neighbors = neighbors.at[writes].set(
-                        dst_s, unique_indices=True, mode="drop"
-                    )
-                    return neighbors, offsets, overflow
+                        return (
+                            (neighbors, offsets, overflow, base_all)
+                            if has_tail
+                            else (neighbors, offsets, overflow)
+                        )
+                    end_all = offsets[perm + 1]
 
-                full = n // chunk_size * chunk_size
-                iota_g = iota[:full].reshape(-1, chunk_size)
-                coords_g = coords_s[:full].reshape(-1, chunk_size, coords_s.shape[-1])
+                    def fill_chunk(
+                        nbr: Any, x: tuple[Any, Any, Any, Any]
+                    ) -> tuple[Any, None]:
+                        bi, bc, b_base, b_end = x
+                        st_c, _, pr_c, tot_c = stencil_prefix_batch(bi, bc)
+                        dst_c, val_c = eval_candidates(bi, st_c, pr_c, tot_c, slots)
+                        ranks = jnp.cumsum(val_c, axis=1, dtype=int) - 1
+                        writes = jnp.where(
+                            val_c & (b_base[:, None] + ranks < b_end[:, None]),
+                            b_base[:, None] + ranks,
+                            capacity,
+                        )
+                        nbr = nbr.at[writes].set(
+                            dst_c, unique_indices=True, mode="drop"
+                        )
+                        return nbr, None
 
-                def count_chunk(x: tuple[Any, Any]) -> Any:
-                    bi, bc = x
-                    st_c, _, pr_c, tot_c = stencil_prefix_batch(bi, bc)
-                    _, val_c = eval_candidates(bi, st_c, pr_c, tot_c, slots)
-                    return val_c.sum(axis=1, dtype=int)
-
-                cnt_s = jax.lax.map(count_chunk, (iota_g, coords_g)).reshape(full)
-                if full < n:
-                    cnt_s = jnp.concatenate(
-                        (cnt_s, count_chunk((iota[full:], coords_s[full:]))), axis=0
-                    )
-                counts = jnp.empty_like(cnt_s).at[perm].set(cnt_s, unique_indices=True)
-                if capacity is None:
-                    return counts, tile_overflow
-                offsets, pair_overflow = _capacity_offsets(counts, capacity)
-                overflow = tile_overflow | pair_overflow
-                neighbors = jnp.full_like(counts, -1, shape=(capacity,), dtype=int)
-                if capacity == 0:
-                    return neighbors, offsets, overflow
-
-                base_all = offsets[perm]
-                end_all = offsets[perm + 1]
-
-                def fill_chunk(
-                    nbr: Any, x: tuple[Any, Any, Any, Any]
-                ) -> tuple[Any, None]:
-                    bi, bc, b_base, b_end = x
-                    st_c, _, pr_c, tot_c = stencil_prefix_batch(bi, bc)
-                    dst_c, val_c = eval_candidates(bi, st_c, pr_c, tot_c, slots)
-                    ranks = jnp.cumsum(val_c, axis=1, dtype=int) - 1
-                    writes = jnp.where(
-                        val_c & (b_base[:, None] + ranks < b_end[:, None]),
-                        b_base[:, None] + ranks,
-                        capacity,
-                    )
-                    nbr = nbr.at[writes].set(dst_c, unique_indices=True, mode="drop")
-                    return nbr, None
-
-                neighbors, _ = jax.lax.scan(
-                    fill_chunk,
-                    neighbors,
-                    (
-                        iota_g,
-                        coords_g,
-                        base_all[:full].reshape(-1, chunk_size),
-                        end_all[:full].reshape(-1, chunk_size),
-                    ),
-                )
-                if full < n:
-                    neighbors, _ = fill_chunk(
+                    neighbors, _ = jax.lax.scan(
+                        fill_chunk,
                         neighbors,
-                        (iota[full:], coords_s[full:], base_all[full:], end_all[full:]),
+                        (
+                            iota_g,
+                            coords_g,
+                            base_all[:full].reshape(-1, chunk_size),
+                            end_all[:full].reshape(-1, chunk_size),
+                        ),
                     )
-                return neighbors, offsets, overflow
+                    if full < n:
+                        neighbors, _ = fill_chunk(
+                            neighbors,
+                            (
+                                iota[full:],
+                                coords_s[full:],
+                                base_all[full:],
+                                end_all[full:],
+                            ),
+                        )
+                    return (
+                        (neighbors, offsets, overflow, base_all + cnt_ss_s)
+                        if has_tail
+                        else (neighbors, offsets, overflow)
+                    )
 
-            widths = (0, 8, 16, 32, 48, 64, 96)
-            branch_idx = sum((max_total > w).astype(int) for w in widths)
-            branches = tuple(
-                partial(lambda w, _: build_width(w), w) for w in widths
-            ) + (lambda _: fallback_fn(),)
-            return jax.lax.switch(branch_idx, branches, None)
+                branch_idx = sum((max_total > w).astype(int) for w in widths[:-1])
+                branches = tuple(
+                    partial(lambda w, _: build_width(w), w) for w in widths
+                )
+                res = jax.lax.switch(branch_idx, branches, None)
+                if has_tail and capacity is not None:
+                    neighbors, offsets, overflow, cursor_s = res
+                    if capacity > 0:
+                        neighbors = fill_large_all(neighbors, offsets, cursor_s)
+                    return neighbors, offsets, overflow
+                return res
+
+            return jax.lax.cond(
+                max_total <= widths[-1],
+                _run_within_width,
+                lambda _: fallback_fn(),
+                None,
+            )
 
         if shear_r >= 1 and (not has_shear or use_compact_shear):
             from ._pallas import try_pallas_build_pairs
@@ -913,6 +1216,9 @@ def _dense_sorted_search_pairs(
                 cell_half=cell_half,
                 tile_capacity=tile_capacity,
                 pure_fallback=run_pure_dense_build,
+                n_small=n_small,
+                aabb_center_s=aabb_c_s,
+                aabb_half_s=aabb_h_s,
             )
             if pallas_res is not None:
                 return pallas_res
@@ -936,6 +1242,7 @@ def _search_pairs_impl(
     skin: Any,
     *,
     shared_loop: bool,
+    search_aabbs: tuple[Any, Any] | None = None,
 ) -> tuple[Any, ...]:
     n = state.N
     if n == 0:
@@ -951,7 +1258,9 @@ def _search_pairs_impl(
 
         if not isinstance(system.collider, NaiveSimulator):
             raise ValueError("NeighborList requires CellList, MultiCellList, or naive")
-        return _search_pairs_naive(state, system, cutoff, capacity, search_radii, skin)
+        return _search_pairs_naive(
+            state, system, cutoff, capacity, search_radii, skin, search_aabbs
+        )
 
     def run_legacy() -> tuple[Any, ...]:
         sys_p, perm, starts, ends, hash_overflow = _prepare_search_partition(
@@ -962,6 +1271,10 @@ def _search_pairs_impl(
         clumps_s = state.clump_id[perm]
         bonds_s = state.bond_id[perm]
         search_radii_s = None if search_radii is None else search_radii[perm]
+        aabb_c = None if search_aabbs is None else search_aabbs[0]
+        aabb_h = None if search_aabbs is None else search_aabbs[1]
+        aabb_c_s = None if aabb_c is None else aabb_c[perm]
+        aabb_h_s = None if aabb_h is None else aabb_h[perm]
         batch_size = min(n, _SEARCH_BATCH_SIZE)
         padded_n = (n + batch_size - 1) // batch_size * batch_size
         batches = jnp.arange(padded_n).reshape(-1, batch_size)
@@ -977,6 +1290,10 @@ def _search_pairs_impl(
             search_radii,
             search_radii_s,
             skin,
+            aabb_c,
+            aabb_h,
+            aabb_c_s,
+            aabb_h_s,
         )
 
         def count_batch(rows: Any) -> Any:
@@ -1059,21 +1376,89 @@ def _search_pairs_impl(
         neighbors, _ = jax.lax.scan(fill_batch, neighbors, batches)
         return neighbors, offsets, overflow
 
-    sys_b = system.domain.update_bounds(state.pos, system, padding=cutoff)
-    cell_size = _effective_cell_size(sys_b.collider, cutoff)
-    return _dense_sorted_search_pairs(
-        state,
-        sys_b,
-        cell_size,
-        sys_b.collider.neighbor_mask,
-        cutoff,
-        capacity,
-        search_radii,
-        skin,
-        prune_cells=False,
-        tile_capacity=None,
-        fallback_fn=run_legacy,
-    )
+    def run_single_scale(_: Any = None) -> tuple[Any, ...]:
+        sys_b = system.domain.update_bounds(state.pos, system, padding=cutoff)
+        cell_size = _effective_cell_size(sys_b.collider, cutoff)
+        return _dense_sorted_search_pairs(
+            state,
+            sys_b,
+            cell_size,
+            sys_b.collider.neighbor_mask,
+            cutoff,
+            capacity,
+            search_radii,
+            skin,
+            prune_cells=False,
+            tile_capacity=None,
+            fallback_fn=run_legacy,
+            search_aabbs=search_aabbs,
+        )
+
+    if search_radii is not None and n >= 32:
+        eff_r = (
+            jnp.where(search_aabbs[1][:, 0] >= 0.0, search_radii, 0.0)
+            if search_aabbs is not None
+            else search_radii
+        )
+        r_min = jnp.min(search_radii, initial=0.0)
+        r_max = jnp.max(eff_r, initial=0.0)
+        eps_r = jnp.asarray(1e-6, dtype=search_radii.dtype)
+        # Skip O(N log N) median sort completely on monodisperse / <=5:1 spheres.
+        maybe_split = _shared_all(r_max > 5.0 * jnp.maximum(r_min, eps_r))
+        max_large = min(max(n // 4, 1), 2048)
+
+        def _calc_split(_: Any) -> tuple[Any, Any, Any, Any]:
+            r_med = jnp.median(search_radii)
+            r_thresh = jnp.maximum(2.0 * r_med, eps_r)
+            is_large = eff_r > r_thresh
+            n_large = jnp.sum(is_large, dtype=int)
+            n_small = n - n_large
+            small_cutoff = jnp.minimum(cutoff, 2.0 * r_thresh + skin)
+            use_split = _shared_all(
+                (n_large > 0)
+                & (n_large <= max_large)
+                & (r_max > 2.5 * r_thresh)
+                & (small_cutoff > 0.0)
+            )
+            return use_split, is_large, n_small, small_cutoff
+
+        def _no_split(_: Any) -> tuple[Any, Any, Any, Any]:
+            return (
+                jnp.asarray(False),
+                jnp.zeros((n,), dtype=bool),
+                jnp.asarray(n, dtype=int),
+                jnp.asarray(cutoff, dtype=search_radii.dtype),
+            )
+
+        use_split, is_large, n_small, small_cutoff = jax.lax.cond(
+            maybe_split, _calc_split, _no_split, None
+        )
+
+        def run_mixed_scale(_: Any) -> tuple[Any, ...]:
+            neighbor_mask = system.collider.neighbor_mask
+            stencil_reach = jnp.maximum(jnp.max(jnp.abs(neighbor_mask)), 1)
+            small_cell_size = small_cutoff / stencil_reach
+            sys_s = system.domain.update_bounds(state.pos, system, padding=small_cutoff)
+            return _dense_sorted_search_pairs(
+                state,
+                sys_s,
+                small_cell_size,
+                neighbor_mask,
+                cutoff,
+                capacity,
+                search_radii,
+                skin,
+                prune_cells=False,
+                tile_capacity=None,
+                fallback_fn=run_legacy,
+                search_aabbs=search_aabbs,
+                tail_mask=is_large,
+                n_small=n_small,
+            )
+
+        return jax.lax.cond(use_split, run_mixed_scale, run_single_scale, None)
+
+    return run_single_scale()
 
 
 def _search_pairs_scalar(
@@ -1083,9 +1468,17 @@ def _search_pairs_scalar(
     capacity: int | None,
     search_radii: Any | None,
     skin: Any,
+    search_aabbs: tuple[Any, Any] | None = None,
 ) -> tuple[Any, ...]:
     return _search_pairs_impl(
-        state, system, cutoff, capacity, search_radii, skin, shared_loop=False
+        state,
+        system,
+        cutoff,
+        capacity,
+        search_radii,
+        skin,
+        shared_loop=False,
+        search_aabbs=search_aabbs,
     )
 
 
@@ -1096,9 +1489,17 @@ def _search_pairs_batched(
     capacity: int | None,
     search_radii: Any | None,
     skin: Any,
+    search_aabbs: tuple[Any, Any] | None = None,
 ) -> tuple[Any, ...]:
     return _search_pairs_impl(
-        state, system, cutoff, capacity, search_radii, skin, shared_loop=True
+        state,
+        system,
+        cutoff,
+        capacity,
+        search_radii,
+        skin,
+        shared_loop=True,
+        search_aabbs=search_aabbs,
     )
 
 
@@ -1191,6 +1592,7 @@ def _build_one_cache(
 
     col = system.collider
     search_radii = system.force_model.search_radii(state, system)
+    search_aabbs = system.force_model.search_aabbs(state, system)
     nl, offsets, overflow = build_pairs(
         state,
         replace(system, collider=col.secondary_collider),
@@ -1198,6 +1600,7 @@ def _build_one_cache(
         col.neighbor_list.size,
         search_radii=search_radii,
         skin=col.skin,
+        search_aabbs=search_aabbs,
     )
     initialized = system.force_model.init_history(nl.shape, state.dim) + jnp.zeros_like(
         col.history

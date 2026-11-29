@@ -294,13 +294,16 @@ PAIR_TRAVERSAL_BATCH_SIZE = 16_384
 PAIR_UNROLL = 4
 
 
-@jax.jit
+@partial(jax.jit, static_argnames=("tail_sentinel",))
 @partial(jax.named_call, name="cell_list._get_spatial_partition_grid")
 def _get_spatial_partition_grid(
     pos: jax.Array,
     system: System,
     cell_size: jax.Array,
     iota: jax.Array,
+    *,
+    tail_mask: jax.Array | None = None,
+    tail_sentinel: int | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Compute sorted cell hashes, permutation, and grid metadata without building stencils."""
     grid_dims, grid_strides, cell_size, hash_overflow = _grid_params(
@@ -321,7 +324,13 @@ def _get_spatial_partition_grid(
             hash_dtype
         )
 
-    p_cell_hash = jnp.dot(p_cell_coords, grid_strides)
+    raw_hash = jnp.dot(p_cell_coords, grid_strides)
+    if tail_mask is not None and tail_sentinel is not None:
+        sentinel = jnp.asarray(tail_sentinel, dtype=hash_dtype)
+        hash_overflow = hash_overflow | jnp.any((~tail_mask) & (raw_hash >= sentinel))
+        p_cell_hash = jnp.where(tail_mask, sentinel, raw_hash)
+    else:
+        p_cell_hash = raw_hash
     p_cell_hash, perm = jax.lax.sort([p_cell_hash, iota], num_keys=1)
     return (
         perm,
@@ -666,8 +675,9 @@ def _loose_cell_aabbs(
     cell_min = jax.ops.segment_min(member_min, seg_id, num_segments=N)[seg_id]
     cell_max = jax.ops.segment_max(member_max, seg_id, num_segments=N)[seg_id]
 
-    cell_center = 0.5 * (cell_min + cell_max)
-    cell_half = 0.5 * (cell_max - cell_min)
+    valid = cell_min <= cell_max
+    cell_center = jnp.where(valid, 0.5 * (cell_min + cell_max), 0.0)
+    cell_half = jnp.where(valid, 0.5 * (cell_max - cell_min), -jnp.inf)
     return cell_center, cell_half
 
 
@@ -865,9 +875,11 @@ def _prepare_dense_grid(
     iota: jax.Array,
     *,
     prune_cells: bool,
+    tail_mask: jax.Array | None = None,
 ) -> tuple[_DenseGridMeta, jax.Array]:
     """Partition particles onto a dense grid and report whether the dense path applies."""
     n = int(pos.shape[0])
+    cap_dense = max(1, 4 * n)
     (
         perm,
         p_cell_hash,
@@ -876,7 +888,14 @@ def _prepare_dense_grid(
         grid_strides,
         eff_cell_size,
         hash_overflow,
-    ) = _get_spatial_partition_grid(pos, system, cell_size, iota)
+    ) = _get_spatial_partition_grid(
+        pos,
+        system,
+        cell_size,
+        iota,
+        tail_mask=tail_mask,
+        tail_sentinel=cap_dense if tail_mask is not None else None,
+    )
 
     n_cells = jnp.prod(grid_dims)
     min_unique = (2 * jnp.max(jnp.abs(neighbor_mask)) + 1).astype(grid_dims.dtype)
@@ -904,14 +923,18 @@ def _prepare_dense_grid(
     else:
         distinct_ok = (not periodic) or has_shear or jnp.all(grid_dims >= min_unique)
 
-    cap_dense = max(1, 4 * n)
     can_dense = cap_dense <= 2**31 - 1
+    hash_ok = (
+        jnp.asarray(True)
+        if tail_mask is not None
+        else (p_cell_hash[-1] < jnp.asarray(cap_dense, dtype=p_cell_hash.dtype))
+    )
     use_dense = (
         _shared_all(
             (~hash_overflow)
             & distinct_ok
             & (n_cells <= jnp.asarray(cap_dense, dtype=n_cells.dtype))
-            & (p_cell_hash[-1] < jnp.asarray(cap_dense, dtype=p_cell_hash.dtype))
+            & hash_ok
         )
         if can_dense
         else jnp.asarray(False)

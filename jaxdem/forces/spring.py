@@ -17,6 +17,7 @@ from . import ForceModel
 from ._facet_incidence import get_facet_incidence
 from .facet_contact import (
     facet_normal,
+    facet_search_aabbs,
     facet_search_radii,
     point_segment_distance,
     point_triangle_distance,
@@ -301,7 +302,9 @@ class DampedSpringForce(SpringForce):
         return force, torque, history
 
 
-def _inactive_facet_pair(i: jax.Array, j: jax.Array, pos: jax.Array) -> tuple[
+def _inactive_facet_pair(
+    i: jax.Array, j: jax.Array, pos: jax.Array
+) -> tuple[
     jax.Array,
     jax.Array,
     jax.Array,
@@ -361,7 +364,7 @@ def _sum_facet_forces(
         )
         force = (jnp.maximum(0.0, k * delta) * contact * w)[..., None] * n
         arm = (
-            system.domain._displacement(point, state.pos[i], system)
+            system.domain._displacement(point, pos[i], system)
             - thickness[..., None] * n
         )
         torque = cross(arm, force)
@@ -371,6 +374,43 @@ def _sum_facet_forces(
     # Keep the original compiled path for states without shared vertices.
     if slots == 1:
         return evaluate(0, 0)
+    if jnp.ndim(i) == 0 and jnp.ndim(j) == 0:
+        dim = pos.shape[-1]
+        ang_dim = state.torque.shape[-1]
+        z_f = jnp.zeros((dim,), dtype=pos.dtype)
+        z_t = jnp.zeros((ang_dim,), dtype=pos.dtype)
+        n_pairs = (
+            (2 * slots - 1) if pair_kernel is _sphere_facet_pair else (slots * slots)
+        )
+
+        def _step(
+            carry: tuple[jax.Array, jax.Array, jax.Array], _: None
+        ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], None]:
+            f_acc, t_acc, k = carry
+            if pair_kernel is _sphere_facet_pair:
+                si = jnp.where(k < slots, k, 0)
+                sj = jnp.where(k < slots, 0, k - slots + 1)
+            else:
+                si = k // slots
+                sj = k % slots
+            ok_i = jnp.where(
+                si == 0, True, state.facet_ids_extra[i, jnp.maximum(si - 1, 0)] >= 0
+            )
+            ok_j = jnp.where(
+                sj == 0, True, state.facet_ids_extra[j, jnp.maximum(sj - 1, 0)] >= 0
+            )
+            df, dt = jax.lax.cond(
+                ok_i & ok_j,
+                lambda _: evaluate(si, sj),
+                lambda _: (z_f, z_t),
+                None,
+            )
+            return (f_acc + df, t_acc + dt, k + 1), None
+
+        (f_tot, t_tot, _), _ = jax.lax.scan(
+            _step, (z_f, z_t, jnp.asarray(0, dtype=int)), None, length=n_pairs
+        )
+        return f_tot, t_tot
     if pair_kernel is _sphere_facet_pair:
         # One member must be a sphere, whose only active incidence is slot zero.
         slot_i = jnp.concatenate((jnp.arange(slots), jnp.zeros(slots - 1, dtype=int)))
@@ -594,6 +634,12 @@ class SphereFacetSpringForce(ForceModel):
     def search_radii(self, state: State, system: System) -> jax.Array:
         """Include current facet extent and contact thickness in search bounds."""
         return facet_search_radii(state, system)
+
+    def search_aabbs(
+        self, state: State, system: System
+    ) -> tuple[jax.Array, jax.Array] | None:
+        """Return tight per-facet AABBs, omitting inactive non-primary rigid keys."""
+        return facet_search_aabbs(state, system, rigid_primary_only=True)
 
     @staticmethod
     @jax.jit(inline=True)
@@ -846,6 +892,12 @@ class FacetFacetSpringForce(ForceModel):
     def search_radii(self, state: State, system: System) -> jax.Array:
         """Include current facet extent and contact thickness in search bounds."""
         return facet_search_radii(state, system)
+
+    def search_aabbs(
+        self, state: State, system: System
+    ) -> tuple[jax.Array, jax.Array] | None:
+        """Return tight per-facet AABBs (keeping all keys active for rigid-flexible pairs)."""
+        return facet_search_aabbs(state, system, rigid_primary_only=False)
 
     @staticmethod
     @jax.jit(inline=True)

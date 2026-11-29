@@ -487,13 +487,15 @@ class NeighborList(Collider):
             _normalize_key(secondary_collider_type) == "celllist"
             and "cell_size" not in secondary_collider_kw
         ):
-            # Default the cell size to the full search radius. A
-            # user-provided cell_size is respected; the cell list inflates
-            # its cells at build time if the requested cutoff exceeds the
-            # stencil reach.
+            # Default the cell size to the full search radius with a 1-cell
+            # stencil. A user-provided cell_size is respected; the builder
+            # inflates cells or uses the mixed-scale split at build time if
+            # the required reach exceeds the stencil span.
             secondary_collider_kw["cell_size"] = jnp.where(
                 list_cutoff > 0, list_cutoff, 1.0
             )
+            if "search_range" not in secondary_collider_kw:
+                secondary_collider_kw["search_range"] = 1
 
         cl = Collider.create(secondary_collider_type, **secondary_collider_kw)
         if state.N * max_neighbors >= _index_limit():
