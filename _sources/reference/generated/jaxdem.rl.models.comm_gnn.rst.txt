@@ -1,0 +1,20 @@
+jaxdem.rl.models.comm\_gnn
+==========================
+
+.. automodule:: jaxdem.rl.models.comm_gnn
+
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+   
+      build_comm_graph
+      build_env_comm_graph
+   
+   .. rubric:: Classes
+
+   .. autosummary::
+   
+      CommGNNActorCritic
+      CommGraph
+   
