@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Part of the JaxDEM project - https://github.com/cdelv/JaxDEM
-"""Pure-Python wrapper to train JaxDEM RL environments with PufferLib (4.0+).
+"""Pure-Python wrapper to train JaxDEM RL environments with PufferLib 4.x.
 
 Bridges :class:`~jaxdem.rl.env_wrappers.PufferEnvWrapper` (JIT-compiled JAX
-environments) directly to PufferLib 4.x's PyTorch models
+environments) directly to PufferLib 4.x PyTorch models
 (``pufferlib.models.Policy``, ``DefaultEncoder``, ``DefaultDecoder``,
-``MinGRU``/``MLP``) and optimizer (``pufferlib.muon.Muon`` or Adam).
+``MinGRU``/``MLP``) and optimizer (``pufferlib.muon.Muon`` or Adam), using
+zero-copy DLPack GPU transfers when both JAX and PyTorch run on CUDA.
 
 ``pufferlib`` is an optional dependency required only when using this module or
 :mod:`jaxdem.rl.trainers.protein_sweep`.
@@ -39,60 +40,30 @@ _PUFFERLIB_INSTALL_HINT = (
 )
 
 
-class _JaxDemPufferVecEnv:
-    """Vectorized environment adapter exposing :class:`PufferEnvWrapper` to PufferLib."""
+def _jax_to_torch(arr: jax.Array, device: Any) -> Any:
+    """Convert a JAX array to a PyTorch tensor, using zero-copy DLPack on GPU."""
+    import torch  # type: ignore[import-not-found]
 
-    def __init__(
-        self,
-        wrapper: PufferEnvWrapper,
-        *,
-        clip_actions: bool = False,
-        clip_range: tuple[float, float] = (-1.0, 1.0),
-    ) -> None:
-        self.wrapper = wrapper
-        self.num_agents = wrapper.total_agents
-        self.act_low = float(clip_range[0]) if clip_actions else -1e6
-        self.act_high = float(clip_range[1]) if clip_actions else 1e6
+    if device.type == "cuda" and getattr(arr.device, "platform", None) == "gpu":
+        t = torch.utils.dlpack.from_dlpack(arr)
+        return t if t.device == device else t.to(device)
+    return torch.as_tensor(np.asarray(jax.device_get(arr)), device=device)
 
-        self._obs_np = np.zeros((wrapper.total_agents, wrapper.obs_size), dtype=np.float32)
-        self._rew_np = np.zeros((wrapper.total_agents,), dtype=np.float32)
-        self._term_np = np.zeros((wrapper.total_agents,), dtype=np.float32)
-        self._trunc_np = np.zeros((wrapper.total_agents,), dtype=np.float32)
-        self.env_step_s = 0.0
 
-    def reset_step_timer(self) -> None:
-        self.env_step_s = 0.0
+def _torch_to_jax(tensor: Any, *, discrete: bool, jax_device: Any) -> jax.Array:
+    """Convert a PyTorch action tensor to a JAX array, using zero-copy DLPack on GPU."""
+    import torch  # type: ignore[import-not-found]
 
-    def reset(self) -> None:
-        obs, rew, term = self.wrapper.reset()
-        self._obs_np = np.array(jax.device_get(obs), dtype=np.float32, copy=True)
-        self._rew_np = np.array(jax.device_get(rew), dtype=np.float32, copy=True)
-        self._term_np = np.array(jax.device_get(term), dtype=np.float32, copy=True)
-        self._trunc_np.fill(0.0)
-
-    def recv(
-        self,
-    ) -> tuple[
-        np.ndarray[Any, Any],
-        np.ndarray[Any, Any],
-        np.ndarray[Any, Any],
-        np.ndarray[Any, Any],
-    ]:
-        return self._obs_np, self._rew_np, self._term_np, self._trunc_np
-
-    def send(self, actions: np.ndarray[Any, Any]) -> None:
-        t0 = time.perf_counter()
-        act_dtype = jnp.int32 if self.wrapper.discrete else jnp.float32
-        act_jax = jnp.asarray(actions, dtype=act_dtype)
-        obs, rew, term, trunc = self.wrapper.step_split(act_jax)
-        self._obs_np = np.array(jax.device_get(obs), dtype=np.float32, copy=True)
-        self._rew_np = np.array(jax.device_get(rew), dtype=np.float32, copy=True)
-        self._term_np = np.array(jax.device_get(term), dtype=np.float32, copy=True)
-        self._trunc_np = np.array(jax.device_get(trunc), dtype=np.float32, copy=True)
-        self.env_step_s += time.perf_counter() - t0
-
-    def close(self) -> None:
-        return None
+    t = tensor.detach()
+    if discrete:
+        t = t.to(dtype=torch.int32)
+        jax_dtype: Any = jnp.int32
+    else:
+        t = t.to(dtype=torch.float32)
+        jax_dtype = jnp.float32
+    if t.is_cuda and getattr(jax_device, "platform", None) == "gpu":
+        return jax.dlpack.from_dlpack(t.contiguous())
+    return jnp.asarray(t.cpu().numpy(), dtype=jax_dtype)
 
 
 def _sample_logits(logits: Any, action: Any | None = None) -> tuple[Any, Any, Any]:
@@ -115,28 +86,29 @@ def _sample_logits(logits: Any, action: Any | None = None) -> tuple[Any, Any, An
 def _compute_gae_vtrace_torch(
     values: Any,
     rewards: Any,
-    terminals: Any,
+    dones: Any,
     ratio: Any,
+    last_value: Any,
     gamma: float,
     gae_lambda: float,
     rho_clip: float,
     c_clip: float,
 ) -> Any:
-    """Pure-PyTorch V-trace / GAE advantage matching PufferLib's ``compute_puff_advantage``."""
+    """Pure-PyTorch V-trace / GAE advantage over all ``horizon`` transitions."""
     import torch  # type: ignore[import-not-found]
 
     n_agents, horizon = values.shape
     advantages = torch.zeros_like(values)
     last_gae = torch.zeros(n_agents, device=values.device, dtype=values.dtype)
-    for t in range(horizon - 2, -1, -1):
-        not_done = 1.0 - terminals[:, t + 1]
+    next_value = last_value
+    for t in range(horizon - 1, -1, -1):
+        not_done = 1.0 - dones[:, t]
         rho_t = torch.clamp(ratio[:, t], max=rho_clip)
         c_t = torch.clamp(ratio[:, t], max=c_clip)
-        delta = rho_t * (
-            rewards[:, t + 1] + gamma * values[:, t + 1] * not_done - values[:, t]
-        )
+        delta = rho_t * (rewards[:, t] + gamma * next_value * not_done - values[:, t])
         last_gae = delta + gamma * gae_lambda * c_t * not_done * last_gae
         advantages[:, t] = last_gae
+        next_value = values[:, t]
     return advantages
 
 
@@ -146,22 +118,29 @@ class _PufferPPOBackend:
     def __init__(
         self,
         config: dict[str, Any],
-        vecenv: _JaxDemPufferVecEnv,
+        wrapper: PufferEnvWrapper,
         policy: Any,
+        *,
+        clip_actions: bool = False,
+        clip_range: tuple[float, float] = (-1.0, 1.0),
     ) -> None:
         import torch  # type: ignore[import-not-found]
 
         self.config = config
-        self.vecenv = vecenv
+        self.wrapper = wrapper
         self.policy = policy
         self.device = torch.device(config["device"])
+        self.clip_actions = bool(clip_actions)
+        self.act_low = float(clip_range[0])
+        self.act_high = float(clip_range[1])
         self.horizon = int(config["bptt_horizon"])
-        self.total_agents = vecenv.num_agents
+        self.total_agents = wrapper.total_agents
         self.batch_size = self.total_agents * self.horizon
         self.minibatch_segments = max(1, int(config["minibatch_size"]) // self.horizon)
         self.total_epochs = max(1, int(config["total_timesteps"]) // self.batch_size)
-        self.discrete = vecenv.wrapper.discrete
+        self.discrete = wrapper.discrete
         self.epoch = 0
+        self.env_step_s = 0.0
         self.losses: dict[str, float] = {}
 
         if config["optimizer"] == "muon":
@@ -183,12 +162,12 @@ class _PufferPPOBackend:
         else:
             raise ValueError(f"Unknown optimizer: {config['optimizer']!r}")
 
-        act_shape = () if self.discrete else (vecenv.wrapper.action_size,)
+        act_shape = () if self.discrete else (wrapper.action_size,)
         act_dtype = torch.int64 if self.discrete else torch.float32
         self.observations = torch.zeros(
             self.horizon,
             self.total_agents,
-            vecenv.wrapper.obs_size,
+            wrapper.obs_size,
             dtype=torch.float32,
             device=self.device,
         )
@@ -202,10 +181,13 @@ class _PufferPPOBackend:
         self.values = torch.zeros(self.horizon, self.total_agents, device=self.device)
         self.logprobs = torch.zeros(self.horizon, self.total_agents, device=self.device)
         self.rewards = torch.zeros(self.horizon, self.total_agents, device=self.device)
-        self.terminals = torch.zeros(self.horizon, self.total_agents, device=self.device)
+        self.dones = torch.zeros(self.horizon, self.total_agents, device=self.device)
+        self.last_value = torch.zeros(self.total_agents, device=self.device)
         self.ratio = torch.ones(self.total_agents, self.horizon, device=self.device)
 
-        self.vecenv.reset()
+        obs_jax, _, _ = self.wrapper.reset()
+        self._jax_device = obs_jax.device
+        self._cur_obs = _jax_to_torch(obs_jax, self.device).clone()
         self.state = (
             self.policy.initial_state(self.total_agents, device=self.device)
             if hasattr(self.policy, "initial_state")
@@ -215,30 +197,52 @@ class _PufferPPOBackend:
     def evaluate(self) -> None:
         import torch  # type: ignore[import-not-found]
 
+        self.env_step_s = 0.0
+        # PufferLib's Policy.forward(x) trains each horizon from zero carry,
+        # so zero the rollout carry at horizon boundaries to stay aligned.
         if self.state:
             self.state = tuple(torch.zeros_like(s) for s in self.state)
 
         for t in range(self.horizon):
-            obs_np, rew_np, term_np, _trunc_np = self.vecenv.recv()
-            o_dev = torch.as_tensor(obs_np, dtype=torch.float32, device=self.device)
-            r_dev = torch.as_tensor(rew_np, dtype=torch.float32, device=self.device)
-            d_dev = torch.as_tensor(term_np, dtype=torch.float32, device=self.device)
-
+            obs_t = self._cur_obs
             with torch.no_grad():
-                logits, value, self.state = self.policy.forward_eval(o_dev, self.state)
+                logits, value, next_state = self.policy.forward_eval(obs_t, self.state)
                 action, logprob, _ = _sample_logits(logits)
 
-            self.observations[t] = o_dev
+            step_action = action
+            if not self.discrete and self.clip_actions:
+                step_action = step_action.clamp(self.act_low, self.act_high)
+
+            t0 = time.perf_counter()
+            act_jax = _torch_to_jax(
+                step_action, discrete=self.discrete, jax_device=self._jax_device
+            )
+            next_obs_jax, rew_jax, term_jax, trunc_jax = self.wrapper.step_split(
+                act_jax
+            )
+            next_obs_t = _jax_to_torch(next_obs_jax, self.device)
+            rew_t = _jax_to_torch(rew_jax, self.device)
+            done_t = torch.maximum(
+                _jax_to_torch(term_jax, self.device),
+                _jax_to_torch(trunc_jax, self.device),
+            )
+            self.env_step_s += time.perf_counter() - t0
+
+            self.observations[t] = obs_t
             self.actions[t] = action
             self.logprobs[t] = logprob
-            self.rewards[t] = r_dev
-            self.terminals[t] = d_dev
             self.values[t] = value.flatten()
+            self.rewards[t] = rew_t
+            self.dones[t] = done_t
 
-            act_np = action.detach().cpu().numpy()
-            if not self.discrete:
-                act_np = np.clip(act_np, self.vecenv.act_low, self.vecenv.act_high)
-            self.vecenv.send(act_np)
+            if next_state:
+                not_done = (1.0 - done_t).view(1, -1, 1)
+                self.state = tuple(s * not_done for s in next_state)
+            self._cur_obs = next_obs_t.clone()
+
+        with torch.no_grad():
+            _, last_v, _ = self.policy.forward_eval(self._cur_obs, self.state)
+            self.last_value = last_v.flatten()
 
     def train(self) -> None:
         import torch  # type: ignore[import-not-found]
@@ -257,8 +261,11 @@ class _PufferPPOBackend:
         act = self.actions.transpose(0, 1).contiguous()
         val = self.values.T.contiguous()
         lp = self.logprobs.T.contiguous()
-        rew = self.rewards.T.contiguous().clamp(-1.0, 1.0)
-        ter = self.terminals.T.contiguous()
+        rew = self.rewards.T.contiguous()
+        reward_clip = cfg.get("reward_clip")
+        if reward_clip is not None:
+            rew = rew.clamp(-float(reward_clip), float(reward_clip))
+        dones = self.dones.T.contiguous()
 
         self.ratio.fill_(1.0)
         b0 = float(cfg["prio_beta0"])
@@ -277,31 +284,26 @@ class _PufferPPOBackend:
             ),
         )
 
-        acc: dict[str, float] = {
-            "policy_loss": 0.0,
-            "value_loss": 0.0,
-            "entropy": 0.0,
-            "old_approx_kl": 0.0,
-            "approx_kl": 0.0,
-            "clipfrac": 0.0,
-            "importance": 0.0,
-        }
+        acc_t = torch.zeros(7, device=self.device, dtype=torch.float64)
         advantages = torch.zeros_like(val)
 
         for _ in range(num_mb):
             advantages = _compute_gae_vtrace_torch(
                 val,
                 rew,
-                ter,
+                dones,
                 self.ratio,
+                self.last_value,
                 float(cfg["gamma"]),
                 float(cfg["gae_lambda"]),
                 float(cfg["vtrace_rho_clip"]),
                 float(cfg["vtrace_c_clip"]),
             )
             adv_mag = advantages.abs().sum(dim=1)
-            prio_w = torch.nan_to_num(adv_mag.pow(a), nan=0.0, posinf=0.0, neginf=0.0)
-            prio_probs = (prio_w + 1e-6) / (prio_w.sum() + 1e-6)
+            prio_w = (
+                torch.nan_to_num(adv_mag.pow(a), nan=0.0, posinf=0.0, neginf=0.0) + 1e-6
+            )
+            prio_probs = prio_w / prio_w.sum()
             idx = torch.multinomial(prio_probs, self.minibatch_segments, replacement=True)
             mb_prio = (self.total_agents * prio_probs[idx, None]).pow(-anneal_beta)
 
@@ -350,34 +352,42 @@ class _PufferPPOBackend:
             )
             val[idx] = newvalue.detach().float()
 
-            self.optimizer.zero_grad()
+            self.optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(
                 self.policy.parameters(), float(cfg["max_grad_norm"])
             )
             self.optimizer.step()
 
-            acc["policy_loss"] += float(pg_loss.item()) / num_mb
-            acc["value_loss"] += float(v_loss.item()) / num_mb
-            acc["entropy"] += float(ent_loss.item()) / num_mb
-            acc["old_approx_kl"] += float(old_kl.item()) / num_mb
-            acc["approx_kl"] += float(approx_kl.item()) / num_mb
-            acc["clipfrac"] += float(clipfrac.item()) / num_mb
-            acc["importance"] += float(ratio.mean().item()) / num_mb
+            with torch.no_grad():
+                acc_t[0] += pg_loss
+                acc_t[1] += v_loss
+                acc_t[2] += ent_loss
+                acc_t[3] += old_kl
+                acc_t[4] += approx_kl
+                acc_t[5] += clipfrac
+                acc_t[6] += ratio.mean()
 
         y_pred = val.flatten()
         y_true = advantages.flatten() + y_pred
         var_y = y_true.var()
-        acc["explained_variance"] = (
-            float("nan")
-            if float(var_y.item()) == 0.0
-            else float((1.0 - (y_true - y_pred).var() / var_y).item())
+        ev_t = torch.where(
+            var_y == 0.0,
+            torch.tensor(float("nan"), device=self.device, dtype=torch.float64),
+            (1.0 - (y_true - y_pred).var() / var_y).to(torch.float64),
         )
-        self.losses = acc
+        vals = (acc_t / num_mb).tolist()
+        self.losses = {
+            "policy_loss": float(vals[0]),
+            "value_loss": float(vals[1]),
+            "entropy": float(vals[2]),
+            "old_approx_kl": float(vals[3]),
+            "approx_kl": float(vals[4]),
+            "clipfrac": float(vals[5]),
+            "importance": float(vals[6]),
+            "explained_variance": float(ev_t.item()),
+        }
         self.epoch += 1
-
-    def close(self) -> None:
-        self.vecenv.close()
 
 
 class PufferTrainer:
@@ -387,7 +397,6 @@ class PufferTrainer:
         self,
         *,
         env_wrapper: PufferEnvWrapper,
-        vecenv: _JaxDemPufferVecEnv,
         trainer: _PufferPPOBackend,
         num_steps_epoch: int,
         num_epochs: int,
@@ -395,7 +404,6 @@ class PufferTrainer:
         ent_coef: float,
     ) -> None:
         self.env_wrapper = env_wrapper
-        self._vecenv = vecenv
         self._trainer: _PufferPPOBackend | None = trainer
         self.num_steps_epoch = num_steps_epoch
         self.num_epochs = num_epochs
@@ -438,6 +446,7 @@ class PufferTrainer:
         clip_range: tuple[float, float] = (-1.0, 1.0),
         discrete: bool = False,
         reward_scale: float = 1.0,
+        reward_clip: float | None = None,
         seed: int = 1,
         key: ArrayLike | None = None,
         extra_overrides: Mapping[str, Any] | None = None,
@@ -494,9 +503,6 @@ class PufferTrainer:
             if device is not None
             else ("cuda" if torch.cuda.is_available() else "cpu")
         )
-        vecenv = _JaxDemPufferVecEnv(
-            wrapper, clip_actions=clip_actions, clip_range=clip_range
-        )
 
         if policy is None:
             resolved_use_rnn = (
@@ -549,14 +555,20 @@ class PufferTrainer:
             "vtrace_c_clip": 1.0,
             "prio_alpha": 0.8,
             "prio_beta0": 0.2,
+            "reward_clip": float(reward_clip) if reward_clip is not None else None,
         }
         if extra_overrides:
             puf_cfg.update(extra_overrides)
 
-        backend = _PufferPPOBackend(puf_cfg, vecenv, resolved_policy)
+        backend = _PufferPPOBackend(
+            puf_cfg,
+            wrapper,
+            resolved_policy,
+            clip_actions=clip_actions,
+            clip_range=clip_range,
+        )
         return cls(
             env_wrapper=wrapper,
-            vecenv=vecenv,
             trainer=backend,
             num_steps_epoch=int(num_steps_epoch),
             num_epochs=int(num_epochs),
@@ -579,7 +591,6 @@ class PufferTrainer:
     def epoch(self) -> dict[str, float]:
         """Run one full rollout (``num_steps_epoch``) and PufferLib PPO/Muon update."""
         assert self._trainer is not None, "PufferTrainer has been closed."
-        self._vecenv.reset_step_timer()
         t0 = time.perf_counter()
         self._trainer.evaluate()
         t1 = time.perf_counter()
@@ -587,7 +598,7 @@ class PufferTrainer:
         t2 = time.perf_counter()
         self.epochs_completed += 1
 
-        env_s = self._vecenv.env_step_s
+        env_s = self._trainer.env_step_s
         model_s = max((t1 - t0) - env_s, 0.0)
         train_s = t2 - t1
 
@@ -728,10 +739,8 @@ class PufferTrainer:
         torch.save(self._trainer.policy.state_dict(), str(path))
 
     def close(self) -> None:
-        """Close the underlying trainer and environment adapter."""
-        if self._trainer is not None:
-            self._trainer.close()
-            self._trainer = None
+        """Release the underlying backend reference."""
+        self._trainer = None
 
     def __enter__(self) -> PufferTrainer:
         return self

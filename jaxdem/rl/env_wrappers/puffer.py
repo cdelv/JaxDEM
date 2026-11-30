@@ -8,12 +8,49 @@ import jax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
+from dataclasses import dataclass
 from typing import Any, cast
 
 from ..action_spaces import ActionSpace
 from ..environments import Environment
 from ...utils.environment import _mask_agent_actions, advance_action
 from . import clip_action_env, vectorise_env
+
+
+@jax.tree_util.register_dataclass
+@dataclass(slots=True)
+class _RolloutMetrics:
+    """GPU-resident episode and step reward accumulators."""
+
+    ep_returns: jax.Array
+    completed_return_sum: jax.Array
+    completed_episodes: jax.Array
+    step_reward_sum: jax.Array
+    step_count: jax.Array
+
+    @classmethod
+    def zeros(cls, num_envs: int, max_num_agents: int, device: Any) -> _RolloutMetrics:
+        return jax.device_put(
+            cls(
+                ep_returns=jnp.zeros((num_envs, max_num_agents), dtype=jnp.float32),
+                completed_return_sum=jnp.asarray(0.0, dtype=jnp.float32),
+                completed_episodes=jnp.asarray(0, dtype=jnp.int32),
+                step_reward_sum=jnp.asarray(0.0, dtype=jnp.float32),
+                step_count=jnp.asarray(0, dtype=jnp.int32),
+            ),
+            device,
+        )
+
+    def reset_counters(self, device: Any) -> _RolloutMetrics:
+        return _RolloutMetrics(
+            ep_returns=self.ep_returns,
+            completed_return_sum=jax.device_put(
+                jnp.asarray(0.0, dtype=jnp.float32), device
+            ),
+            completed_episodes=jax.device_put(jnp.asarray(0, dtype=jnp.int32), device),
+            step_reward_sum=jax.device_put(jnp.asarray(0.0, dtype=jnp.float32), device),
+            step_count=jax.device_put(jnp.asarray(0, dtype=jnp.int32), device),
+        )
 
 
 class PufferEnvWrapper:
@@ -49,10 +86,10 @@ class PufferEnvWrapper:
         with :func:`clip_action_env`. Default ``False``.
     clip_range : tuple[float, float], optional
         Clipping bounds when ``clip_actions=True``. Default ``(-1.0, 1.0)``.
+    discrete : bool, optional
+        Whether actions are discrete category indices. Default ``False``.
     reward_scale : float, optional
-        Scalar multiplier applied to rewards returned to the trainer. Useful
-        when the external trainer clamps per-step rewards (e.g. PufferLib's
-        ``[-1, 1]`` clamp). Default ``1.0``.
+        Scalar multiplier applied to rewards returned to the trainer. Default ``1.0``.
     seed : int, optional
         PRNG seed used when ``key`` is not provided. Default ``1``.
     key : jax.Array, optional
@@ -111,24 +148,8 @@ class PufferEnvWrapper:
             jax.random.key(int(seed)) if key is None else jnp.asarray(key)
         )
         self._device = self._key.device
-
-        # GPU-resident episode & step reward accumulators (read only at log intervals).
-        # Explicitly committed to self._device so consume_metrics() resets never
-        # change JAX argument sharding and trigger recompilation.
-        self._ep_returns = jax.device_put(
-            jnp.zeros((num_envs, self.max_num_agents), dtype=jnp.float32), self._device
-        )
-        self._completed_return_sum = jax.device_put(
-            jnp.asarray(0.0, dtype=jnp.float32), self._device
-        )
-        self._completed_episodes = jax.device_put(
-            jnp.asarray(0, dtype=jnp.int32), self._device
-        )
-        self._step_reward_sum = jax.device_put(
-            jnp.asarray(0.0, dtype=jnp.float32), self._device
-        )
-        self._step_count = jax.device_put(
-            jnp.asarray(0, dtype=jnp.int32), self._device
+        self._metrics = _RolloutMetrics.zeros(
+            num_envs, self.max_num_agents, self._device
         )
 
         total_agents = self.total_agents
@@ -158,11 +179,7 @@ class PufferEnvWrapper:
             vec_env: Environment,
             actions_flat: jax.Array,
             rng_key: jax.Array,
-            ep_returns: jax.Array,
-            completed_return_sum: jax.Array,
-            completed_episodes: jax.Array,
-            step_reward_sum: jax.Array,
-            step_count: jax.Array,
+            metrics: _RolloutMetrics,
         ) -> tuple[
             Environment,
             jax.Array,
@@ -170,11 +187,7 @@ class PufferEnvWrapper:
             jax.Array,
             jax.Array,
             jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
-            jax.Array,
+            _RolloutMetrics,
         ]:
             rng_key, reset_root = jax.random.split(rng_key)
             if is_discrete:
@@ -206,16 +219,19 @@ class PufferEnvWrapper:
 
             # Update GPU-resident metrics over active agents before resetting.
             active_count = jnp.maximum(jnp.sum(agent_mask.astype(jnp.float32)), 1.0)
-            ep_returns = jnp.where(agent_mask, ep_returns + raw_reward, ep_returns)
-            completed_return_sum = completed_return_sum + jnp.sum(
-                jnp.where(done_agents, ep_returns, 0.0)
+            ep_returns = jnp.where(
+                agent_mask, metrics.ep_returns + raw_reward, metrics.ep_returns
             )
-            completed_episodes = completed_episodes + jnp.sum(
-                done_agents.astype(jnp.int32)
+            next_metrics = _RolloutMetrics(
+                ep_returns=jnp.where(done_agents | ~agent_mask, 0.0, ep_returns),
+                completed_return_sum=metrics.completed_return_sum
+                + jnp.sum(jnp.where(done_agents, ep_returns, 0.0)),
+                completed_episodes=metrics.completed_episodes
+                + jnp.sum(done_agents.astype(jnp.int32)),
+                step_reward_sum=metrics.step_reward_sum
+                + jnp.sum(raw_reward) / active_count,
+                step_count=metrics.step_count + jnp.asarray(1, dtype=jnp.int32),
             )
-            ep_returns = jnp.where(done_agents | ~agent_mask, 0.0, ep_returns)
-            step_reward_sum = step_reward_sum + jnp.sum(raw_reward) / active_count
-            step_count = step_count + jnp.asarray(1, dtype=jnp.int32)
 
             # Reset finished environments in-place via a zero-copy 0/1 while_loop.
             _, vec_env = jax.lax.while_loop(
@@ -242,11 +258,7 @@ class PufferEnvWrapper:
                 term_flat,
                 trunc_flat,
                 rng_key,
-                ep_returns,
-                completed_return_sum,
-                completed_episodes,
-                step_reward_sum,
-                step_count,
+                next_metrics,
             )
 
         self._jit_reset = _jit_reset
@@ -263,21 +275,8 @@ class PufferEnvWrapper:
             self._vec_env, self._key
         )
         self._device = obs.device
-        self._ep_returns = jax.device_put(
-            jnp.zeros((self.num_envs, self.max_num_agents), dtype=jnp.float32),
-            self._device,
-        )
-        self._completed_return_sum = jax.device_put(
-            jnp.asarray(0.0, dtype=jnp.float32), self._device
-        )
-        self._completed_episodes = jax.device_put(
-            jnp.asarray(0, dtype=jnp.int32), self._device
-        )
-        self._step_reward_sum = jax.device_put(
-            jnp.asarray(0.0, dtype=jnp.float32), self._device
-        )
-        self._step_count = jax.device_put(
-            jnp.asarray(0, dtype=jnp.int32), self._device
+        self._metrics = _RolloutMetrics.zeros(
+            self.num_envs, self.max_num_agents, self._device
         )
         return obs, rew, term
 
@@ -292,21 +291,8 @@ class PufferEnvWrapper:
             term,
             trunc,
             self._key,
-            self._ep_returns,
-            self._completed_return_sum,
-            self._completed_episodes,
-            self._step_reward_sum,
-            self._step_count,
-        ) = self._jit_step(
-            self._vec_env,
-            actions,
-            self._key,
-            self._ep_returns,
-            self._completed_return_sum,
-            self._completed_episodes,
-            self._step_reward_sum,
-            self._step_count,
-        )
+            self._metrics,
+        ) = self._jit_step(self._vec_env, actions, self._key, self._metrics)
         return obs, rew, term, trunc
 
     def step(self, actions: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -318,29 +304,18 @@ class PufferEnvWrapper:
         """Fetch and reset accumulated episode/step reward metrics (one host sync)."""
         active_mask = self._vec_env.agent_mask(self._vec_env)
         active_ep_mean = jnp.sum(
-            jnp.where(active_mask, self._ep_returns, 0.0)
+            jnp.where(active_mask, self._metrics.ep_returns, 0.0)
         ) / jnp.maximum(jnp.sum(active_mask.astype(jnp.float32)), 1.0)
         ret_sum, ep_cnt, step_rew_sum, steps, cur_ep_mean = jax.device_get(
             (
-                self._completed_return_sum,
-                self._completed_episodes,
-                self._step_reward_sum,
-                self._step_count,
+                self._metrics.completed_return_sum,
+                self._metrics.completed_episodes,
+                self._metrics.step_reward_sum,
+                self._metrics.step_count,
                 active_ep_mean,
             )
         )
-        self._completed_return_sum = jax.device_put(
-            jnp.asarray(0.0, dtype=jnp.float32), self._device
-        )
-        self._completed_episodes = jax.device_put(
-            jnp.asarray(0, dtype=jnp.int32), self._device
-        )
-        self._step_reward_sum = jax.device_put(
-            jnp.asarray(0.0, dtype=jnp.float32), self._device
-        )
-        self._step_count = jax.device_put(
-            jnp.asarray(0, dtype=jnp.int32), self._device
-        )
+        self._metrics = self._metrics.reset_counters(self._device)
 
         episodes = int(ep_cnt)
         steps_i = int(steps)

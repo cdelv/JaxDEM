@@ -155,3 +155,106 @@ def test_configured_mingru_matches_an_exact_recurrence_and_reset():
         model.reset(obs.shape, mask=boundary)
         if index == 1:
             np.testing.assert_array_equal(model.h[...], 0.0)
+
+
+@pytest.mark.parametrize("with_done", [False, True])
+def test_mingru_pure_jax_sequence_matches_rollout_gradients(with_done):
+    # Horizon 20 exceeds the unroll-16 scan chunk size to exercise loop
+    # iterations plus remainder, and covers both done=None and done!=None.
+    horizon = 20
+    model = MinGRUActorCritic(
+        6,
+        3,
+        nnx.Rngs(19),
+        hidden_features=12,
+        gru_features=12,
+        num_layers=2,
+        discrete=False,
+    )
+    graph, state = nnx.split(model)
+    obs = jax.random.normal(jax.random.key(0), (horizon, 4, 6))
+    carry = jax.random.uniform(jax.random.key(1), (4, 2, 12))
+    done = (
+        jax.random.bernoulli(jax.random.key(2), 0.15, (horizon, 4))
+        if with_done
+        else None
+    )
+
+    def seq_loss(st, x):
+        cur = nnx.merge(graph, st, copy=True)
+        pi, val = cur(x, sequence=True, initial_carry=carry, done=done)
+        return jnp.mean(cur.policy_output(pi) ** 2) + jnp.mean(val**2)
+
+    def rollout_loss(st, x):
+        cur = nnx.merge(graph, st, copy=True)
+        cur.h.set_value(carry)
+        total = 0.0
+        for t in range(horizon):
+            pi, val = cur(x[t], sequence=False)
+            total = total + jnp.mean(cur.policy_output(pi) ** 2) + jnp.mean(val**2)
+            if done is not None:
+                cur.reset(x[t].shape, mask=done[t])
+        return total / horizon
+
+    with jax.default_matmul_precision("highest"):
+        seq_res = jax.jit(jax.value_and_grad(seq_loss, argnums=(0, 1)))(state, obs)
+        roll_res = jax.jit(jax.value_and_grad(rollout_loss, argnums=(0, 1)))(state, obs)
+
+    for actual, expected in zip(
+        jax.tree.leaves(seq_res), jax.tree.leaves(roll_res), strict=True
+    ):
+        assert np.isfinite(actual).all()
+        np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("with_done", [False, True])
+def test_lstm_hoisted_sequence_matches_rollout_gradients(with_done):
+    from jaxdem.rl.models import LSTMActorCritic
+
+    model = LSTMActorCritic(
+        6,
+        3,
+        nnx.Rngs(23),
+        hidden_features=12,
+        lstm_features=12,
+        discrete=False,
+    )
+    graph, state = nnx.split(model)
+    horizon = 16
+    obs = jax.random.normal(jax.random.key(3), (horizon, 4, 6))
+    carry = (
+        jax.random.normal(jax.random.key(4), (4, 12)) * 0.2,
+        jax.random.normal(jax.random.key(5), (4, 12)) * 0.2,
+    )
+    done = (
+        jax.random.bernoulli(jax.random.key(6), 0.15, (horizon, 4))
+        if with_done
+        else None
+    )
+
+    def seq_loss(st, x):
+        cur = nnx.merge(graph, st, copy=True)
+        pi, val = cur(x, sequence=True, initial_carry=carry, done=done)
+        return jnp.mean(cur.policy_output(pi) ** 2) + jnp.mean(val**2)
+
+    def rollout_loss(st, x):
+        cur = nnx.merge(graph, st, copy=True)
+        cur.c.set_value(carry[0])
+        cur.h.set_value(carry[1])
+        total = 0.0
+        for t in range(horizon):
+            pi, val = cur(x[t], sequence=False)
+            total = total + jnp.mean(cur.policy_output(pi) ** 2) + jnp.mean(val**2)
+            if done is not None:
+                cur.reset(x[t].shape, mask=done[t])
+        return total / horizon
+
+    with jax.default_matmul_precision("highest"):
+        seq_res = jax.jit(jax.value_and_grad(seq_loss, argnums=(0, 1)))(state, obs)
+        roll_res = jax.jit(jax.value_and_grad(rollout_loss, argnums=(0, 1)))(state, obs)
+
+    for actual, expected in zip(
+        jax.tree.leaves(seq_res), jax.tree.leaves(roll_res), strict=True
+    ):
+        assert np.isfinite(actual).all()
+        np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=1e-6)

@@ -8,7 +8,7 @@ Use JaxDEM's optional PufferLib integration to:
 1. Expose any JaxDEM :py:class:`~jaxdem.rl.environments.Environment` to
    external RL loops with :py:class:`~jaxdem.rl.env_wrappers.puffer.PufferEnvWrapper`
    (pure JAX, no PufferLib install required).
-2. Train with PufferLib's PyTorch ``PuffeRL`` trainer via
+2. Train with PufferLib 4.x's PyTorch models and PPO/Muon via
    :py:class:`~jaxdem.rl.trainers.puffer_trainer.PufferTrainer`.
 3. Discover score-vs-cost Pareto frontiers over trainer, model, action-space,
    and environment hyperparameters with

@@ -140,7 +140,6 @@ def trajectory(obs, done=None, active=None):
         action=jnp.zeros_like(obs),
         value=zeros,
         log_prob=zeros,
-        ratio=jnp.ones_like(zeros),
         reward=zeros,
         done=done,
         terminated=done,

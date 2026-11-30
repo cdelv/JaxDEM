@@ -241,7 +241,6 @@ def test_recurrent_replay_matches_online_rollout_across_inactive_gap(model_name)
             action=jnp.zeros((3, 1, 1)),
             value=zeros,
             log_prob=zeros,
-            ratio=jnp.ones_like(zeros),
             reward=zeros,
             done=recorded_done,
             terminated=recorded_done,
@@ -391,7 +390,7 @@ def test_disappearing_agent_is_terminal_and_does_not_bootstrap():
     _, advantage = Trainer.compute_advantages(
         value=trajectory.value[None, 0],
         reward=trajectory.reward[None, 0],
-        ratio=trajectory.ratio[None, 0],
+        ratio=jnp.ones_like(trajectory.value[None, 0]),
         done=trajectory.done[None, 0],
         terminated=trajectory.terminated[None, 0],
         truncated=trajectory.truncated[None, 0],
@@ -510,6 +509,7 @@ def test_epoch_visits_contiguous_batches_wraps_and_preserves_rollout(
         ppo_clip_eps=100.0,
         ppo_value_coeff=1.0,
         ppo_entropy_coeff=0.0,
+        normalize_advantages=False,
     )
     trainer.env = replace(
         trainer.env,
@@ -528,7 +528,6 @@ def test_epoch_visits_contiguous_batches_wraps_and_preserves_rollout(
         td.reward, jnp.broadcast_to(jnp.arange(1.0, 5.0), (horizon, 4))
     )
     assert jnp.array_equal(td.value, jnp.zeros((horizon, 4)))
-    assert jnp.array_equal(td.ratio, jnp.ones((horizon, 4)))
     expected_lp = -0.5 * jnp.square(td.action[..., 0]) - 0.5 * jnp.log(2 * jnp.pi)
     assert jnp.allclose(td.log_prob, expected_lp)
 

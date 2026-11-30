@@ -7,9 +7,10 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from typing import Any
 from collections.abc import Callable
 from functools import partial
+import math
+from typing import Any
 
 from flax import nnx
 import flax.nnx.nn.recurrent as rnn
@@ -17,6 +18,51 @@ import distrax  # type: ignore[import-untyped]
 
 from . import Model
 from ..action_spaces import ActionSpace
+
+
+@jax.custom_vjp
+def _lstm_gate_step(
+    gates: jax.Array, prev_c: jax.Array
+) -> tuple[jax.Array, jax.Array]:
+    """Apply fused LSTM gate nonlinearities with analytical VJP."""
+    i, f, g, o = jnp.split(gates, 4, axis=-1)
+    new_c = jax.nn.sigmoid(f) * prev_c + jax.nn.sigmoid(i) * jnp.tanh(g)
+    new_h = jax.nn.sigmoid(o) * jnp.tanh(new_c)
+    return new_c, new_h
+
+
+def _lstm_gate_step_fwd(
+    gates: jax.Array, prev_c: jax.Array
+) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array, jax.Array]]:
+    i, f, g, o = jnp.split(gates, 4, axis=-1)
+    new_c = jax.nn.sigmoid(f) * prev_c + jax.nn.sigmoid(i) * jnp.tanh(g)
+    tc = jnp.tanh(new_c)
+    new_h = jax.nn.sigmoid(o) * tc
+    return (new_c, new_h), (gates, prev_c, tc)
+
+
+def _lstm_gate_step_bwd(
+    res: tuple[jax.Array, jax.Array, jax.Array],
+    tangents: tuple[jax.Array, jax.Array],
+) -> tuple[jax.Array, jax.Array]:
+    gates, prev_c, tc = res
+    d_new_c_in, d_new_h = tangents
+    i, f, g, o = jnp.split(gates, 4, axis=-1)
+    si = jax.nn.sigmoid(i)
+    sf = jax.nn.sigmoid(f)
+    tg = jnp.tanh(g)
+    so = jax.nn.sigmoid(o)
+
+    d_o = d_new_h * tc * so * (1.0 - so)
+    d_new_c = d_new_c_in + d_new_h * so * (1.0 - tc * tc)
+    d_prev_c = d_new_c * sf
+    d_f = d_new_c * prev_c * sf * (1.0 - sf)
+    d_i = d_new_c * tg * si * (1.0 - si)
+    d_g = d_new_c * si * (1.0 - tg * tg)
+    return jnp.concatenate((d_i, d_f, d_g, d_o), axis=-1), d_prev_c
+
+
+_lstm_gate_step.defvjp(_lstm_gate_step_fwd, _lstm_gate_step_bwd)
 
 
 @Model.register("LSTMActorCritic")
@@ -163,8 +209,8 @@ class LSTMActorCritic(Model):
 
         def fused_init(rng: jax.Array, shape: tuple[int, ...], dtype: Any) -> jax.Array:
             k1, k2 = jax.random.split(rng)
-            w1 = nnx.initializers.orthogonal(1.0)(k1, (shape[0], shape[1] - 1), dtype)
-            w2 = nnx.initializers.orthogonal(0.01)(k2, (shape[0], 1), dtype)
+            w1 = nnx.initializers.orthogonal(0.01)(k1, (shape[0], shape[1] - 1), dtype)
+            w2 = nnx.initializers.orthogonal(1.0)(k2, (shape[0], 1), dtype)
             return jnp.concatenate([w1, w2], axis=-1)
 
         self.fused_head = nnx.Linear(
@@ -310,37 +356,78 @@ class LSTMActorCritic(Model):
                 )
             cell_fn = jax.checkpoint(self.cell) if self.remat else self.cell
             done = kwargs.get("done", None)
+            use_fast_optimized = (
+                not self.remat
+                and perturbed_feats is None
+                and isinstance(self.cell, rnn.OptimizedLSTMCell)
+                and self.cell.gate_fn is nnx.sigmoid
+                and self.cell.activation_fn is nnx.tanh
+            )
 
-            def scan_body(
-                c: tuple[jax.Array, jax.Array], x_in: Any
-            ) -> tuple[tuple[jax.Array, jax.Array], Any]:
+            if use_fast_optimized:
+                # Hoist the input-to-hidden projection into one batched GEMM
+                # outside the sequential scan over time.
+                gates_x = self.cell.dense_i(feats)
+                T = feats.shape[0]
+                batch_size = math.prod(feats.shape[1:-1]) if feats.ndim > 2 else 1
+                scan_unroll = 1 if batch_size >= 512 else min(T, 8)
+
+                def fast_scan_body(
+                    c: tuple[jax.Array, jax.Array], xs: Any
+                ) -> tuple[tuple[jax.Array, jax.Array], jax.Array]:
+                    if done is not None:
+                        gx_t, d = xs
+                    else:
+                        gx_t, d = xs, None
+                    cell_c, cell_h = c
+                    gates = gx_t + self.cell.dense_h(cell_h)
+                    new_c, new_h = _lstm_gate_step(gates, cell_c)
+                    if d is not None:
+                        d_m = jnp.expand_dims(d, -1)
+                        c_out = (
+                            jnp.where(d_m, 0.0, new_c),
+                            jnp.where(d_m, 0.0, new_h),
+                        )
+                    else:
+                        c_out = (new_c, new_h)
+                    return c_out, new_h
+
+                fast_inputs = (gates_x, done) if done is not None else gates_x
+                carry, y = jax.lax.scan(
+                    fast_scan_body, carry, fast_inputs, unroll=scan_unroll
+                )
+            else:
+
+                def scan_body(
+                    c: tuple[jax.Array, jax.Array], x_in: Any
+                ) -> tuple[tuple[jax.Array, jax.Array], Any]:
+                    if perturbed_feats is not None:
+                        x_in, perturbed_feat = x_in
+                    if done is not None:
+                        feat, d = x_in
+                    else:
+                        feat = x_in
+                        d = None
+
+                    c_out, y_out = cell_fn(c, feat)
+                    if perturbed_feats is not None:
+                        _, perturbed_y = cell_fn(c, perturbed_feat)
+                        y_out = (y_out, perturbed_y)
+
+                    if d is not None:
+                        d = jnp.expand_dims(d, -1)
+                        c_out = (
+                            jnp.where(d, 0.0, c_out[0]),
+                            jnp.where(d, 0.0, c_out[1]),
+                        )
+                    return c_out, y_out
+
+                inputs = (feats, done) if done is not None else feats
                 if perturbed_feats is not None:
-                    x_in, perturbed_feat = x_in
-                if done is not None:
-                    feat, d = x_in
-                else:
-                    feat = x_in
-                    d = None
-
-                c_out, y_out = cell_fn(c, feat)
+                    inputs = (inputs, perturbed_feats)
+                carry, y = jax.lax.scan(scan_body, carry, inputs)
                 if perturbed_feats is not None:
-                    _, perturbed_y = cell_fn(c, perturbed_feat)
-                    y_out = (y_out, perturbed_y)
-
-                if d is not None:
-                    d = jnp.expand_dims(d, -1)
-                    c_out = (
-                        jnp.where(d, 0.0, c_out[0]),
-                        jnp.where(d, 0.0, c_out[1]),
-                    )
-                return c_out, y_out
-
-            inputs = (feats, done) if done is not None else feats
-            if perturbed_feats is not None:
-                inputs = (inputs, perturbed_feats)
-            carry, y = jax.lax.scan(scan_body, carry, inputs)
-            if perturbed_feats is not None:
-                y, perturbed_features = y
+                    y, perturbed_features = y
         else:
             batch = feats.shape[:-1]
             target = (*batch, self.lstm_features)

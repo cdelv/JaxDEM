@@ -46,14 +46,13 @@ class ConstantPolicyCritic(Model):
 def _trajectory():
     zeros = jnp.zeros((2, 1))
     done = jnp.array([[False], [True]])
-    # pi_current(0) / pi_behavior(0) = 1/2. Stale ratio field is ignored.
+    # pi_current(0) / pi_behavior(0) = 1/2.
     behavior_log_prob = jnp.full((2, 1), -0.5 * jnp.log(2 * jnp.pi) + jnp.log(2))
     return TrajectoryData(
         obs=jnp.zeros((2, 1, 1)),
         action=jnp.zeros((2, 1, 1)),
         value=zeros,
         log_prob=behavior_log_prob,
-        ratio=jnp.full((2, 1), 99.0),
         reward=jnp.array([[1.0], [2.0]]),
         done=done,
         terminated=done,
@@ -63,7 +62,7 @@ def _trajectory():
     )
 
 
-def _loss_args(vtrace=False, clip=10.0):
+def _loss_args(vtrace=False, clip=10.0, normalize_advantages=False):
     return dict(
         ppo_clip_eps=jnp.asarray(clip),
         ppo_value_coeff=jnp.asarray(1.0),
@@ -74,6 +73,7 @@ def _loss_args(vtrace=False, clip=10.0):
         advantage_c_clip=jnp.asarray(1.0),
         last_value=jnp.zeros(1),
         vtrace=jnp.asarray(vtrace),
+        normalize_advantages=jnp.asarray(normalize_advantages),
     )
 
 
@@ -86,7 +86,6 @@ def transition(reward, ratio):
         action=jnp.full((1, 1, 1), 0.75),
         value=zero,
         log_prob=jnp.full((1, 1), log_prob),
-        ratio=jnp.full((1, 1), 99.0),
         reward=jnp.full((1, 1), reward),
         done=jnp.ones((1, 1), bool),
         terminated=jnp.ones((1, 1), bool),
@@ -96,7 +95,7 @@ def transition(reward, ratio):
     )
 
 
-def loss_arguments(entropy=0.0):
+def loss_arguments(entropy=0.0, normalize_advantages=False):
     return dict(
         ppo_clip_eps=jnp.array(0.2),
         ppo_value_coeff=jnp.array(0.0),
@@ -107,6 +106,7 @@ def loss_arguments(entropy=0.0):
         advantage_c_clip=jnp.array(1.0),
         last_value=jnp.zeros(1),
         vtrace=jnp.array(False),
+        normalize_advantages=jnp.asarray(normalize_advantages),
     )
 
 
@@ -128,7 +128,40 @@ def test_clipped_policy_loss_and_gradients(advantage, ratio):
     np.testing.assert_allclose(
         gradient.log_scale[...], -0.75 * slope, rtol=2e-6, atol=1e-7
     )
-    np.testing.assert_array_equal(td.ratio, [[99.0]])
+
+
+def test_normalize_advantages_scales_actor_only_and_keeps_raw_value_targets():
+    model = ConstantPolicyCritic(0.6)
+    base = _trajectory()
+    # Add a second masked-out column with extreme reward so any leakage of
+    # unselected entries into advantage mean/std would break the exact check.
+    pad_reward = jnp.array([[1e4], [1e4]])
+    td = TrajectoryData(
+        obs=jnp.concatenate([base.obs, base.obs], axis=1),
+        action=jnp.concatenate([base.action, base.action], axis=1),
+        value=jnp.concatenate([base.value, base.value], axis=1),
+        log_prob=jnp.concatenate([base.log_prob, base.log_prob], axis=1),
+        reward=jnp.concatenate([base.reward, pad_reward], axis=1),
+        done=jnp.concatenate([base.done, base.done], axis=1),
+        terminated=jnp.concatenate([base.terminated, base.terminated], axis=1),
+        truncated=jnp.concatenate([base.truncated, base.truncated], axis=1),
+        bootstrap_value=jnp.concatenate(
+            [base.bootstrap_value, base.bootstrap_value], axis=1
+        ),
+        agent_mask=jnp.array([[True, False], [True, False]]),
+    )
+    args = _loss_args(normalize_advantages=True)
+    args["last_value"] = jnp.zeros(2)
+    # Active advantages are [2.4, 1.4], mean=1.9, std=0.5 -> normalized [+1, -1].
+    # With constant ratio=0.5, actor_loss = -mean([+1, -1] * 0.5) = 0.0,
+    # while value targets remain [3.0, 2.0] and critic gradient remains -1.9.
+    (_, aux), gradient = nnx.value_and_grad(PPOTrainer.loss_fn, has_aux=True)(
+        model, td, **args
+    )
+    np.testing.assert_allclose(aux["advantages"][:, 0], [2.4, 1.4], rtol=2e-6)
+    np.testing.assert_allclose(aux["target_values"][:, 0], [3.0, 2.0], rtol=2e-6)
+    np.testing.assert_allclose(aux["actor_loss"], 0.0, atol=1e-6)
+    np.testing.assert_allclose(gradient.bias[...], -1.9, rtol=2e-6)
 
 
 @pytest.mark.parametrize(

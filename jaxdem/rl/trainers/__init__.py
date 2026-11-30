@@ -54,12 +54,6 @@ class TrajectoryData:
     Behavior-policy log-probabilities :math:`\log \pi_b(a_t \mid s_t)` at collection time.
     """
 
-    ratio: jax.Array
-    r"""
-    Collection-time probability ratio (one). Retained for trajectory consumers;
-    PPO computes current importance ratios locally without overwriting this field.
-    """
-
     reward: jax.Array
     r"""
     Post-action rewards :math:`r_t` during collection. PPO epoch output
@@ -282,7 +276,6 @@ class Trainer(Factory, ABC):
             action=action,
             value=jnp.squeeze(value, -1),
             log_prob=log_prob,
-            ratio=jnp.ones_like(log_prob),
             reward=reward,
             done=done_agents,
             terminated=terminated_agents,

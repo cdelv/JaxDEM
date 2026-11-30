@@ -148,7 +148,7 @@ class Model(Factory, nnx.Module, ABC):  # type: ignore[misc]
         in_features: int,
         action_space_size: int,
         key: nnx.Rngs,
-        actor_scale: float = 1.0,
+        actor_scale: float = 0.01,
         sigma_scale: float = 0.01,
         actor_sigma_head: bool = False,
         action_space: Any = None,
@@ -219,7 +219,7 @@ class Model(Factory, nnx.Module, ABC):  # type: ignore[misc]
 
     @staticmethod
     def _critic_head(
-        in_features: int, key: nnx.Rngs, scale: float = 0.01
+        in_features: int, key: nnx.Rngs, scale: float = 1.0
     ) -> nnx.Linear:
         """Build the scalar value head shared by every actor-critic model."""
         return nnx.Linear(

@@ -217,7 +217,6 @@ def test_high_dimensional_policy_entropy_bonus_and_gradient():
         action=latent,
         value=zero,
         log_prob=log_prob,
-        ratio=jnp.ones((2, 3)),
         reward=zero,
         done=jnp.ones((2, 3), bool),
         terminated=jnp.ones((2, 3), bool),

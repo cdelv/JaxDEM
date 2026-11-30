@@ -155,6 +155,7 @@ def _hparam_dict_from_tr(tr: PPOTrainer) -> dict[str, Any]:
         "caps_temporal_coeff": tr.caps_temporal_coeff,
         "caps_spatial_coeff": tr.caps_spatial_coeff,
         "caps_noise_std": jax.device_get(tr.caps_noise_std).tolist(),
+        "normalize_advantages": bool(tr.normalize_advantages),
         # optionally optimizer info if accessible
     }
 
@@ -293,9 +294,11 @@ class PPOTrainer(Trainer):
     Transitions are selected in contiguous agent-major blocks, cycling through
     the rollout when ``num_minibatches`` exceeds one pass. Full fixed-horizon
     sequences provide context, with a loss mask for partial sequences. Each update runs the
-    current model before computing detached advantages and returns. Policy
-    advantages are used directly, without normalization or sampling weights.
-    Rollout values and behavior log-probabilities remain fixed for PPO clipping.
+    current model before computing detached advantages and returns. By default,
+    actor advantages are standardized over each minibatch
+    (``normalize_advantages=True``); value targets use the raw advantages.
+    Rollout values and behavior log-probabilities remain fixed for PPO
+    clipping.
 
     With ``vtrace=False`` (default), targets use ordinary GAE. With
     ``vtrace=True``, a V-trace-style lambda trace uses the clipped
@@ -405,6 +408,10 @@ class PPOTrainer(Trainer):
     caps_noise_std: jax.Array = field(default_factory=lambda: jnp.asarray(0.05))
     """Spatial noise standard deviation in observation units, scalar or per feature."""
 
+    normalize_advantages: jax.Array = field(default_factory=lambda: jnp.asarray(True))
+    """Standardize actor advantages over each minibatch.
+    Value targets keep the raw advantages."""
+
     @classmethod
     @partial(jax.named_call, name="PPOTrainer.Create")
     def Create(
@@ -448,6 +455,8 @@ class PPOTrainer(Trainer):
         caps_temporal_coeff: float = 0.0,
         caps_spatial_coeff: float = 0.0,
         caps_noise_std: ArrayLike = 0.05,
+        # Advantage normalization
+        normalize_advantages: bool = True,
     ) -> Self:
         r"""Construct a PPO trainer from an environment and a model.
 
@@ -483,6 +492,9 @@ class PPOTrainer(Trainer):
             scalar or shape ``(observation_space_size,)``. Expressed in the
             model's input units; use zero for features that must not vary.
             See the class docstring for the CAPS equations and paper citation.
+        normalize_advantages : bool
+            Standardize actor advantages per minibatch. On by default; it makes
+            the actor update independent of reward scale.
 
         Returns
         -------
@@ -654,6 +666,7 @@ class PPOTrainer(Trainer):
             caps_temporal_coeff=float(caps_temporal_coeff),
             caps_spatial_coeff=float(caps_spatial_coeff),
             caps_noise_std=caps_noise_std,
+            normalize_advantages=jnp.asarray(normalize_advantages, dtype=bool),
         )
 
     @staticmethod
@@ -1024,6 +1037,7 @@ class PPOTrainer(Trainer):
         caps_spatial_coeff: float = 0.0,
         caps_noise_std: ArrayLike = 0.05,
         caps_key: jax.Array | None = None,
+        normalize_advantages: ArrayLike = True,
     ) -> tuple[jax.Array, dict[str, jax.Array]]:
         r"""Compute the clipped PPO loss for a minibatch.
 
@@ -1063,6 +1077,8 @@ class PPOTrainer(Trainer):
             Required when spatial CAPS is enabled; fresh for each update.
             For the method and citation, see Mysore et al. (ICRA 2021),
             https://arxiv.org/abs/2012.06644, and the class docstring.
+        normalize_advantages : ArrayLike
+            Standardize actor advantages over selected entries.
 
         Returns
         -------
@@ -1136,14 +1152,20 @@ class PPOTrainer(Trainer):
         v_clip_diff = jnp.abs(value_pred_clipped - returns)
         value_loss = 0.5 * masked_mean(jnp.square(jnp.maximum(v_diff, v_clip_diff)))
 
-        # 3) Policy loss (clipped).
+        # 3) Policy loss (clipped). Normalization applies to the actor only;
+        # value targets keep the raw advantages.
+        adv_mean = masked_mean(advantage)
+        adv_std = jnp.sqrt(masked_mean(jnp.square(advantage - adv_mean)))
+        pg_advantage = jnp.where(
+            normalize_advantages, (advantage - adv_mean) / (adv_std + 1e-8), advantage
+        )
         bounded_log_ratio = jnp.where(
-            advantage >= 0,
+            pg_advantage >= 0,
             jnp.minimum(log_ratio, jnp.log1p(ppo_clip_eps)),
             jnp.maximum(log_ratio, jnp.log(jnp.maximum(1.0 - ppo_clip_eps, 0.0))),
         )
         bounded_log_ratio = jnp.where(selected, bounded_log_ratio, 0.0)
-        actor_loss = -masked_mean(advantage * jnp.exp(bounded_log_ratio))
+        actor_loss = -masked_mean(pg_advantage * jnp.exp(bounded_log_ratio))
 
         # 4) Entropy (analytic or quadrature-based, depending on the distribution).
         entropy = masked_mean(pi.entropy())
@@ -1348,6 +1370,7 @@ class PPOTrainer(Trainer):
                     if caps_key is None
                     else jax.random.fold_in(caps_key, batch_index)
                 ),
+                normalize_advantages=tr.normalize_advantages,
             )
             model.eval()
 

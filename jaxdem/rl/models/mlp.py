@@ -87,8 +87,8 @@ class SharedActorCritic(Model):
         key: nnx.Rngs,
         architecture: Sequence[int] | None = None,
         in_scale: float = math.sqrt(2),
-        actor_scale: float = 1.0,
-        critic_scale: float = 0.01,
+        actor_scale: float = 0.01,
+        critic_scale: float = 1.0,
         sigma_scale: float | None = None,
         actor_sigma_head: bool = False,
         activation: Callable[..., Any] = nnx.gelu,
@@ -104,7 +104,7 @@ class SharedActorCritic(Model):
         self.actor_scale = float(actor_scale)
         self.critic_scale = float(critic_scale)
         self.sigma_scale = (
-            float(critic_scale) if sigma_scale is None else float(sigma_scale)
+            float(actor_scale) if sigma_scale is None else float(sigma_scale)
         )
         self.actor_sigma_head = actor_sigma_head
         self.activation = activation
@@ -237,8 +237,8 @@ class ActorCritic(Model):
         actor_architecture: Sequence[int] | None = None,
         critic_architecture: Sequence[int] | None = None,
         in_scale: float = math.sqrt(2),
-        actor_scale: float = 1.0,
-        critic_scale: float = 0.01,
+        actor_scale: float = 0.01,
+        critic_scale: float = 1.0,
         sigma_scale: float | None = None,
         actor_sigma_head: bool = False,
         activation: Callable[..., Any] = nnx.gelu,
@@ -257,7 +257,7 @@ class ActorCritic(Model):
         self.actor_scale = float(actor_scale)
         self.critic_scale = float(critic_scale)
         self.sigma_scale = (
-            float(critic_scale) if sigma_scale is None else float(sigma_scale)
+            float(actor_scale) if sigma_scale is None else float(sigma_scale)
         )
         self.actor_sigma_head = actor_sigma_head
         self.activation = activation

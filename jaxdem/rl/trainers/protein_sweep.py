@@ -25,7 +25,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx
 
-from ...utils.environment import advance_action
+from ...utils.environment import _mask_agent_actions, advance_action
 from ..action_spaces import ActionSpace
 from ..env_wrappers import vectorise_env
 from ..environments import Environment
@@ -735,10 +735,19 @@ def make_ppo_eval_fn(
             curr_env, curr_state = carry
             m = nnx.merge(m_def, curr_state)
             obs = curr_env.observation(curr_env)
+            agent_mask = curr_env.agent_mask(curr_env)
             pi, _ = m(obs, sequence=False)
-            act = m.policy_output(pi)
-            curr_env, _, _ = advance_action(curr_env, act, skip_frames=skip_frames)
+            if getattr(m, "discrete", False):
+                act = jnp.argmax(pi.logits, axis=-1)
+            else:
+                act = m.policy_output(pi)
+            act = _mask_agent_actions(act, agent_mask)
+            curr_env, terminated, truncated = advance_action(
+                curr_env, act, skip_frames=skip_frames
+            )
             rew = curr_env.reward(curr_env)
+            done = (terminated | truncated)[..., None] | ~agent_mask
+            m.reset(shape=obs.shape, mask=done)
             return (curr_env, nnx.state(m)), rew
 
         (final_env, _), rewards = jax.lax.scan(
@@ -826,7 +835,7 @@ class ProteinSweep:
 
     Supports three execution backends:
 
-    - ``backend="puffer"`` (default): :class:`PufferTrainer` (``pufferlib.pufferl.PuffeRL``).
+    - ``backend="puffer"`` (default): :class:`PufferTrainer` (PufferLib 4.x models & PPO/Muon).
     - ``backend="ppo"``: JaxDEM's full-JIT :class:`PPOTrainer`.
     - ``evaluate_fn``: custom callable ``(params, should_stop) -> dict`` for
       arbitrary training loops.
@@ -858,7 +867,6 @@ class ProteinSweep:
         num_minibatches: int = 4,
         hidden_size: int = 64,
         num_layers: int = 2,
-        precision: str = "float32",
         action_space: ActionSpace | None = None,
         clip_actions: bool = False,
         clip_range: tuple[float, float] = (-1.0, 1.0),
@@ -925,7 +933,6 @@ class ProteinSweep:
         self.base_num_minibatches = int(num_minibatches)
         self.base_hidden_size = int(hidden_size)
         self.base_num_layers = int(num_layers)
-        self.precision = precision
         self.action_space = action_space
         self.clip_actions = clip_actions
         self.clip_range = clip_range
@@ -1013,22 +1020,15 @@ class ProteinSweep:
                 return float(fb)
         return float("nan")
 
-    def _run_puffer_trial(
+    def _resolve_trial_layout(
         self,
-        run_id: int,
+        env: Environment,
         raw_params: Mapping[str, float | int],
-        should_stop_fn: Callable[[float, float], bool],
-    ) -> tuple[
-        float,
-        float,
-        int,
-        bool,
-        list[float],
-        list[float],
-        list[float],
-        dict[str, Any],
-    ]:
-        env = self._build_env(raw_params)
+        *,
+        min_horizon: int,
+        allow_strict_minibatch: bool,
+    ) -> tuple[int, int, int, int, int, int | None, int, int, int]:
+        """Resolve shared rollout/batch/architecture dimensions for a trial."""
         agents_per_env = env.max_num_agents
         if "vec.num_envs" in raw_params:
             num_envs = max(1, int(round(float(raw_params["vec.num_envs"]))))
@@ -1041,7 +1041,7 @@ class ProteinSweep:
         total_agents = num_envs * agents_per_env
 
         horizon = max(
-            1,
+            min_horizon,
             int(
                 round(
                     float(
@@ -1059,25 +1059,27 @@ class ProteinSweep:
         batch_size = total_agents * horizon
 
         minibatch_size: int | None
-        num_minibatches = self.base_num_minibatches
         if "train.minibatch_size" in raw_params:
             req_mb = int(round(float(raw_params["train.minibatch_size"])))
-            if self.strict_constraints:
-                minibatch_size = req_mb
-            else:
-                minibatch_size = _snap_minibatch_size(req_mb, total_agents, horizon)
+            minibatch_size = (
+                req_mb
+                if (allow_strict_minibatch and self.strict_constraints)
+                else _snap_minibatch_size(req_mb, total_agents, horizon)
+            )
         elif "train.num_minibatches" in raw_params:
             req_nmb = max(1, int(round(float(raw_params["train.num_minibatches"]))))
-            if self.strict_constraints:
-                num_minibatches = req_nmb
-                minibatch_size = None
-            else:
-                minibatch_size = _snap_minibatch_size(
+            minibatch_size = (
+                None
+                if (allow_strict_minibatch and self.strict_constraints)
+                else _snap_minibatch_size(
                     max(horizon, batch_size // req_nmb), total_agents, horizon
                 )
+            )
         else:
             minibatch_size = _snap_minibatch_size(
-                max(horizon, batch_size // num_minibatches), total_agents, horizon
+                max(horizon, batch_size // self.base_num_minibatches),
+                total_agents,
+                horizon,
             )
 
         if "train.total_timesteps" in raw_params:
@@ -1089,10 +1091,58 @@ class ProteinSweep:
             num_epochs = max(2, self.base_num_epochs)
 
         hidden_size = int(
-            round(float(raw_params.get("policy.hidden_size", self.base_hidden_size)))
+            round(
+                float(
+                    raw_params.get(
+                        "policy.hidden_features",
+                        raw_params.get("policy.hidden_size", self.base_hidden_size),
+                    )
+                )
+            )
         )
         num_layers = int(
             round(float(raw_params.get("policy.num_layers", self.base_num_layers)))
+        )
+        return (
+            num_envs,
+            total_agents,
+            horizon,
+            skip_frames,
+            batch_size,
+            minibatch_size,
+            num_epochs,
+            hidden_size,
+            num_layers,
+        )
+
+    def _run_puffer_trial(
+        self,
+        run_id: int,
+        raw_params: Mapping[str, float | int],
+        should_stop_fn: Callable[[float, float], bool],
+    ) -> tuple[
+        float,
+        float,
+        int,
+        bool,
+        list[float],
+        list[float],
+        list[float],
+        dict[str, Any],
+    ]:
+        env = self._build_env(raw_params)
+        (
+            num_envs,
+            total_agents,
+            horizon,
+            skip_frames,
+            batch_size,
+            minibatch_size,
+            num_epochs,
+            hidden_size,
+            num_layers,
+        ) = self._resolve_trial_layout(
+            env, raw_params, min_horizon=1, allow_strict_minibatch=True
         )
         reward_scale = float(
             raw_params.get("env.reward_scale", self.base_reward_scale)
@@ -1240,70 +1290,21 @@ class ProteinSweep:
         dict[str, Any],
     ]:
         env = self._build_env(raw_params)
-        agents_per_env = env.max_num_agents
-        if "vec.num_envs" in raw_params:
-            num_envs = max(1, int(round(float(raw_params["vec.num_envs"]))))
-        elif "vec.total_agents" in raw_params:
-            num_envs = max(
-                1, int(round(float(raw_params["vec.total_agents"]) / agents_per_env))
-            )
-        else:
-            num_envs = self.base_num_envs
-        total_agents = num_envs * agents_per_env
-
-        horizon = max(
-            2,
-            int(round(float(raw_params.get("train.horizon", self.base_num_steps_epoch)))),
+        (
+            num_envs,
+            total_agents,
+            horizon,
+            skip_frames,
+            batch_size,
+            mb_size_opt,
+            num_epochs,
+            hidden_size,
+            num_layers,
+        ) = self._resolve_trial_layout(
+            env, raw_params, min_horizon=2, allow_strict_minibatch=False
         )
-        skip_frames = int(
-            round(float(raw_params.get("train.skip_frames", self.base_skip_frames)))
-        )
-        batch_size = total_agents * horizon
-
-        if "train.minibatch_size" in raw_params:
-            mb_size = _snap_minibatch_size(
-                int(round(float(raw_params["train.minibatch_size"]))),
-                total_agents,
-                horizon,
-            )
-        else:
-            req_nmb = max(
-                1,
-                int(
-                    round(
-                        float(
-                            raw_params.get(
-                                "train.num_minibatches", self.base_num_minibatches
-                            )
-                        )
-                    )
-                ),
-            )
-            mb_size = _snap_minibatch_size(
-                max(horizon, batch_size // req_nmb), total_agents, horizon
-            )
-
-        if "train.total_timesteps" in raw_params:
-            target_steps = int(round(float(raw_params["train.total_timesteps"])))
-            num_epochs = max(2, int(round(target_steps / batch_size)))
-        elif "train.num_epochs" in raw_params:
-            num_epochs = max(2, int(round(float(raw_params["train.num_epochs"]))))
-        else:
-            num_epochs = max(2, self.base_num_epochs)
-
-        hidden_size = int(
-            round(
-                float(
-                    raw_params.get(
-                        "policy.hidden_features",
-                        raw_params.get("policy.hidden_size", self.base_hidden_size),
-                    )
-                )
-            )
-        )
-        num_layers = int(
-            round(float(raw_params.get("policy.num_layers", self.base_num_layers)))
-        )
+        assert mb_size_opt is not None
+        mb_size = mb_size_opt
         lr = float(raw_params.get("train.learning_rate", 1e-2))
         gamma = float(raw_params.get("train.gamma", 0.99))
         gae_lambda = float(raw_params.get("train.gae_lambda", 0.95))
@@ -1436,10 +1437,10 @@ class ProteinSweep:
         )
         while ep < num_epochs:
             tr, metrics = PPOTrainer._epoch_no_trajectory(tr)
-            for val in metrics.values():
-                val.block_until_ready()
             ep += 1
             if ep == 1:
+                for val in metrics.values():
+                    val.block_until_ready()
                 t_steady_start = time.perf_counter()
                 if num_epochs > 1:
                     continue
@@ -1468,6 +1469,12 @@ class ProteinSweep:
                 or hit_time_cap
                 or hit_time_report
             ):
+                for val in metrics.values():
+                    val.block_until_ready()
+                if t_steady_start is not None and ep > 1:
+                    cost_now = max(
+                        time.perf_counter() - t_steady_start - eval_overhead_s, 1e-4
+                    ) * (ep / (ep - 1))
                 last_report_cost = cost_now
                 if self.eval_on_report and active_eval_fn is not None:
                     t_ev0 = time.perf_counter()
@@ -1647,18 +1654,16 @@ class ProteinSweep:
                         ds_steps = [float(total_steps)]
 
                     if opt.cost_idx >= 0 and len(ds_scores) > 1:
-                        for sc_i, co_i, st_i in zip(
-                            ds_scores, ds_costs, ds_steps, strict=True
+                        last_i = len(ds_scores) - 1
+                        for i, (sc_i, co_i, st_i) in enumerate(
+                            zip(ds_scores, ds_costs, ds_steps, strict=True)
                         ):
                             pt = list(norm_params)
-                            pt[opt.cost_idx] = opt.normalize_value(opt.cost_idx, st_i)
+                            norm_st = opt.normalize_value(opt.cost_idx, st_i)
+                            if i == last_i:
+                                norm_st = max(-0.999, norm_st)
+                            pt[opt.cost_idx] = norm_st
                             opt.observe(pt, sc_i, co_i, is_failure=False)
-                        final_pt = list(norm_params)
-                        final_pt[opt.cost_idx] = max(
-                            -0.999,
-                            opt.normalize_value(opt.cost_idx, float(total_steps)),
-                        )
-                        opt.observe(final_pt, final_score, total_cost, is_failure=False)
                     else:
                         opt.observe(
                             norm_params, final_score, total_cost, is_failure=False
