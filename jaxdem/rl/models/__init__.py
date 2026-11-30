@@ -73,6 +73,14 @@ class Model(Factory, nnx.Module, ABC):  # type: ignore[misc]
     #: state-independent parameter. Both accept the same feature tensor.
     actor_sigma: SigmaHead | SigmaParam
 
+    #: When ``True``, trainers preserve the ``(num_envs, num_agents)`` axes
+    #: during minibatching instead of flattening agents across environments.
+    preserve_agent_axis: bool = False
+
+    #: When ``True``, trainers build and pass a spatial :class:`CommGraph`
+    #: together with ``agent_mask`` into the model during rollout and replay.
+    requires_comm_graph: bool = False
+
     @property
     def action_space(self) -> Any:
         if hasattr(self, "bij") and self.bij is not None:
@@ -86,6 +94,56 @@ class Model(Factory, nnx.Module, ABC):  # type: ignore[misc]
     @property
     def carry(self) -> Any:
         return None
+
+    @staticmethod
+    def act(
+        obs: jax.Array,
+        key: jax.Array,
+        graphstate: Any,
+        graphdef: nnx.GraphDef[Any],
+        *,
+        env: Any = None,
+        deterministic: bool | jax.Array = True,
+    ) -> tuple[jax.Array, Any]:
+        """Policy driver compatible with :func:`jaxdem.utils.env_step` and :func:`jaxdem.utils.env_trajectory_rollout`.
+
+        Automatically builds and passes a spatial :class:`CommGraph` and
+        ``agent_mask`` when driving a model with ``requires_comm_graph=True``.
+        """
+        m = nnx.merge(graphdef, graphstate)
+        if env is not None and getattr(m, "requires_comm_graph", False):
+            from .comm_gnn import build_env_comm_graph
+
+            agent_mask = env.agent_mask(env)
+            graph = build_env_comm_graph(
+                env, agent_mask, top_k=m.top_k, comm_range=m.comm_range
+            )
+            pi, _ = m(obs, sequence=False, agent_mask=agent_mask, graph=graph)
+        else:
+            pi, _ = m(obs, sequence=False)
+
+        if isinstance(deterministic, bool):
+            if deterministic:
+                if getattr(m, "discrete", False):
+                    action = jnp.argmax(pi.logits, axis=-1)
+                else:
+                    action = Model.policy_output(pi)
+            else:
+                action = pi.sample(seed=key)
+        else:
+            det_action = (
+                jnp.argmax(pi.logits, axis=-1)
+                if getattr(m, "discrete", False)
+                else Model.policy_output(pi)
+            )
+            action = jax.lax.cond(
+                deterministic,
+                lambda _: det_action,
+                lambda k: pi.sample(seed=k),
+                key,
+            )
+        _, new_graphstate = nnx.split(m)
+        return action, new_graphstate
 
     @staticmethod
     def policy_output(pi: distrax.Distribution) -> jax.Array:
@@ -218,9 +276,7 @@ class Model(Factory, nnx.Module, ABC):  # type: ignore[misc]
             self.bij = nnx.data(bij)
 
     @staticmethod
-    def _critic_head(
-        in_features: int, key: nnx.Rngs, scale: float = 1.0
-    ) -> nnx.Linear:
+    def _critic_head(in_features: int, key: nnx.Rngs, scale: float = 1.0) -> nnx.Linear:
         """Build the scalar value head shared by every actor-critic model."""
         return nnx.Linear(
             in_features=in_features,
@@ -262,16 +318,26 @@ class Model(Factory, nnx.Module, ABC):  # type: ignore[misc]
         raise NotImplementedError
 
 
+from .comm_gnn import (
+    CommGNNActorCritic,
+    CommGraph,
+    build_comm_graph,
+    build_env_comm_graph,
+)
 from .lstm import LSTMActorCritic
 from .mlp import ActorCritic, SharedActorCritic
 from .mingru import MinGRUActorCritic
 
 __all__ = [
     "ActorCritic",
+    "CommGNNActorCritic",
+    "CommGraph",
     "LSTMActorCritic",
     "MinGRUActorCritic",
     "Model",
     "SharedActorCritic",
     "SigmaHead",
     "SigmaParam",
+    "build_comm_graph",
+    "build_env_comm_graph",
 ]

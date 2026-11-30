@@ -73,6 +73,32 @@ def _minibatch_selection(
     return indices, loss_mask
 
 
+def _env_minibatch_selection(
+    horizon: int,
+    num_envs: int,
+    num_agents: int,
+    batch_size: int,
+    batch_index: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Select cyclic transitions while keeping all agents of each environment together."""
+    env_steps = horizon * num_agents
+    total = env_steps * num_envs
+    start = (batch_index * batch_size) % total
+    count = (
+        batch_size // env_steps
+        if batch_size % env_steps == 0
+        else min(num_envs, (batch_size + 2 * env_steps - 2) // env_steps)
+    )
+    env_indices = (start // env_steps + jnp.arange(count)) % num_envs
+    positions = (
+        env_indices[None, :, None] * env_steps
+        + jnp.arange(num_agents)[None, None, :] * horizon
+        + jnp.arange(horizon)[:, None, None]
+    )
+    loss_mask = (positions - start) % total < batch_size
+    return env_indices, loss_mask
+
+
 def _build_optimizer(
     optimizer: Any,
     schedule: Any,
@@ -1089,6 +1115,14 @@ class PPOTrainer(Trainer):
 
         """
         # Current predictions are shared by target calculation and the loss.
+        model_kwargs: dict[str, Any] = {
+            "initial_carry": initial_carry,
+            "done": td.done | ~td.agent_mask,
+        }
+        if td.comm_graph is not None or getattr(model, "requires_comm_graph", False):
+            model_kwargs["graph"] = td.comm_graph
+            model_kwargs["agent_mask"] = td.agent_mask
+
         perturbed_output = None
         if caps_spatial_coeff > 0.0:
             if caps_key is None:
@@ -1098,15 +1132,13 @@ class PPOTrainer(Trainer):
             pi, value, perturbed_output = model.policy_with_perturbation(
                 td.obs,
                 perturbed_obs,
-                initial_carry=initial_carry,
-                done=td.done | ~td.agent_mask,
+                **model_kwargs,
             )
         else:
             pi, value = model(
                 td.obs,
                 sequence=True,
-                initial_carry=initial_carry,
-                done=td.done | ~td.agent_mask,
+                **model_kwargs,
             )
         value = jnp.squeeze(value, -1)
         if td.latent_action is not None:
@@ -1242,21 +1274,42 @@ class PPOTrainer(Trainer):
         # this pass does not advance the persistent recurrent carry.
         boot_model, *_ = nnx.merge(tr.graphdef, tr.graphstate, copy=True)
         boot_model.eval()
-        _, last_value = boot_model(tr.env.observation(tr.env), sequence=False)
+        boot_obs = tr.env.observation(tr.env)
+        use_comm_graph = bool(getattr(boot_model, "requires_comm_graph", False))
+        if use_comm_graph:
+            from ..models.comm_gnn import build_env_comm_graph
+
+            boot_mask = tr.env.agent_mask(tr.env)
+            boot_graph = build_env_comm_graph(
+                tr.env,
+                boot_mask,
+                top_k=boot_model.top_k,
+                comm_range=boot_model.comm_range,
+            )
+            _, last_value = boot_model(
+                boot_obs, sequence=False, agent_mask=boot_mask, graph=boot_graph
+            )
+        else:
+            _, last_value = boot_model(boot_obs, sequence=False)
         last_value = jax.lax.stop_gradient(jnp.squeeze(last_value, -1))  # [E, A]
 
-        # 2) Flatten the agent axis to get [T, S, ...].
-        td = jax.tree.map(
-            lambda x: x.reshape((x.shape[0], x.shape[1] * x.shape[2], *x.shape[3:])),
-            td,
-        )
-        T, S = td.value.shape[:2]
-        last_value = last_value.reshape(S)  # [S]
-
-        initial_carry = jax.tree.map(
-            lambda x: x.reshape((x.shape[0] * x.shape[1], *x.shape[2:])),
-            initial_carry,
-        )
+        # 2) Flatten the agent axis to get [T, S, ...], unless the model
+        # communicates across agents and requires intact [T, E, A, ...] groups.
+        preserve_agent_axis = bool(getattr(model, "preserve_agent_axis", False))
+        T, E, A = td.value.shape[:3]
+        S = E * A
+        if not preserve_agent_axis:
+            td = jax.tree.map(
+                lambda x: x.reshape(
+                    (x.shape[0], x.shape[1] * x.shape[2], *x.shape[3:])
+                ),
+                td,
+            )
+            last_value = last_value.reshape(S)  # [S]
+            initial_carry = jax.tree.map(
+                lambda x: x.reshape((x.shape[0] * x.shape[1], *x.shape[2:])),
+                initial_carry,
+            )
 
         # --- DRIP (Distributed Reward Information Processing) ---
         @jax.jit(inline=True)
@@ -1302,18 +1355,21 @@ class PPOTrainer(Trainer):
 
         base_cls = getattr(tr.env.__class__, "_base_env_cls", tr.env.__class__)
         static_all_active = base_cls.agent_mask is _BaseEnvironment.agent_mask
+        unit_steps = T * A if preserve_agent_axis else T
+        unit_count = E if preserve_agent_axis else S
         contiguous_minibatches = (
-            tr.minibatch_size % T == 0 and S % (tr.minibatch_size // T) == 0
+            tr.minibatch_size % unit_steps == 0
+            and unit_count % (tr.minibatch_size // unit_steps) == 0
         )
         always_has_samples = static_all_active and contiguous_minibatches
-        seg_count = tr.minibatch_size // T
+        seg_count = tr.minibatch_size // unit_steps
 
         @partial(jax.named_call, name="PPOTrainer.train_batch")
         def train_batch(
             graphstate: ModelState, batch_index: jax.Array
         ) -> tuple[ModelState, dict[str, jax.Array]]:
             if contiguous_minibatches:
-                start_seg = (batch_index * seg_count) % S
+                start_seg = (batch_index * seg_count) % unit_count
                 mb_td = jax.tree.map(
                     lambda x: jax.lax.dynamic_slice_in_dim(
                         x, start_seg, seg_count, axis=1
@@ -1332,9 +1388,14 @@ class PPOTrainer(Trainer):
                 loss_mask: jax.Array | None = None
                 selected = mb_td.agent_mask
             else:
-                indices, loss_mask = _minibatch_selection(
-                    T, S, tr.minibatch_size, batch_index
-                )
+                if preserve_agent_axis:
+                    indices, loss_mask = _env_minibatch_selection(
+                        T, E, A, tr.minibatch_size, batch_index
+                    )
+                else:
+                    indices, loss_mask = _minibatch_selection(
+                        T, S, tr.minibatch_size, batch_index
+                    )
                 mb_td = jax.tree.map(
                     lambda x: jnp.take(x, indices, axis=1),
                     td,
@@ -1430,6 +1491,13 @@ class PPOTrainer(Trainer):
             lambda x: jnp.sum(jnp.where(has_samples, x, 0.0)) / count,
             epoch_metrics,
         )
+        if preserve_agent_axis:
+            td = jax.tree.map(
+                lambda x: x.reshape(
+                    (x.shape[0], x.shape[1] * x.shape[2], *x.shape[3:])
+                ),
+                td,
+            )
         return tr, td, data
 
     @staticmethod

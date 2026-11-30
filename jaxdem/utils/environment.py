@@ -9,6 +9,7 @@ import jax.numpy as jnp
 
 from collections.abc import Callable
 from functools import partial
+import inspect
 from numbers import Integral
 from typing import TYPE_CHECKING, Any
 
@@ -300,6 +301,18 @@ def env_step(
     return env, key, graphstate
 
 
+def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    """Return True if ``fn`` explicitly declares a keyword parameter ``name``."""
+    try:
+        param = inspect.signature(fn).parameters.get(name)
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
 @jax.jit(inline=True, static_argnames=("model", "skip_frames"))
 @partial(jax.named_call, name="utils._env_step")
 def _env_step(
@@ -318,7 +331,10 @@ def _env_step(
     env : Environment
         Current environment pytree.
     model : Callable
-        Callable with signature `model(obs, key, graphstate, **kw) -> (action, graphstate)`.
+        Callable with signature ``model(obs, key, graphstate, **kw) -> (action, graphstate)``.
+        If ``model`` explicitly declares an ``env`` keyword parameter (such as
+        :meth:`jaxdem.rl.models.Model.act` for spatial graph-communication
+        models), ``env`` is forwarded automatically.
     key : jax.Array
         Random key for the step.
     graphstate : Any
@@ -337,7 +353,10 @@ def _env_step(
     """
     obs = env.observation(env)
 
-    action, graphstate = model(obs, key, graphstate, **kw)
+    call_kw = kw
+    if "env" not in kw and _accepts_kwarg(model, "env"):
+        call_kw = {**kw, "env": env}
+    action, graphstate = model(obs, key, graphstate, **call_kw)
 
     env, _, _ = advance_action(
         env,

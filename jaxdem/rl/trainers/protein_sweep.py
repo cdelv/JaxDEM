@@ -80,7 +80,9 @@ class SweepParam:
             raise ValueError(
                 f"{self.name}: distribution={self.distribution!r} requires min > 0"
             )
-        if self.distribution == "logit_normal" and not (0.0 < self.min < self.max < 1.0):
+        if self.distribution == "logit_normal" and not (
+            0.0 < self.min < self.max < 1.0
+        ):
             raise ValueError(
                 f"{self.name}: distribution='logit_normal' requires 0 < min < max < 1"
             )
@@ -560,9 +562,7 @@ class ProteinOptimizer:
         if not math.isfinite(score):
             return True
         return bool(
-            self._protein.should_stop(
-                self._sign * float(score), max(float(cost), 1e-6)
-            )
+            self._protein.should_stop(self._sign * float(score), max(float(cost), 1e-6))
         )
 
     @property
@@ -736,7 +736,18 @@ def make_ppo_eval_fn(
             m = nnx.merge(m_def, curr_state)
             obs = curr_env.observation(curr_env)
             agent_mask = curr_env.agent_mask(curr_env)
-            pi, _ = m(obs, sequence=False)
+            if getattr(m, "requires_comm_graph", False):
+                from ..models.comm_gnn import build_env_comm_graph
+
+                comm_graph = build_env_comm_graph(
+                    curr_env,
+                    agent_mask,
+                    top_k=m.top_k,
+                    comm_range=m.comm_range,
+                )
+                pi, _ = m(obs, sequence=False, agent_mask=agent_mask, graph=comm_graph)
+            else:
+                pi, _ = m(obs, sequence=False)
             if getattr(m, "discrete", False):
                 act = jnp.argmax(pi.logits, axis=-1)
             else:
@@ -778,9 +789,7 @@ def _bin_mean(values: Sequence[float], points: int) -> list[float]:
     return out
 
 
-def _snap_minibatch_size(
-    requested: int, total_agents: int, horizon: int
-) -> int:
+def _snap_minibatch_size(requested: int, total_agents: int, horizon: int) -> int:
     """Snap *requested* minibatch size to a valid divisor of ``total_agents * horizon``."""
     batch_size = total_agents * horizon
     req_rows = max(1, min(total_agents, int(round(requested / horizon))))
@@ -1144,9 +1153,7 @@ class ProteinSweep:
         ) = self._resolve_trial_layout(
             env, raw_params, min_horizon=1, allow_strict_minibatch=True
         )
-        reward_scale = float(
-            raw_params.get("env.reward_scale", self.base_reward_scale)
-        )
+        reward_scale = float(raw_params.get("env.reward_scale", self.base_reward_scale))
 
         trainer_kwargs: dict[str, Any] = {
             "num_envs": num_envs,
@@ -1404,7 +1411,9 @@ class ProteinSweep:
         if active_eval_fn is None and self.eval_metric_fn is not None:
             cached = self._eval_fn_cache.get(skip_frames)
             if cached is None:
-                eval_target = self._base_eval_env if self._base_eval_env is not None else env
+                eval_target = (
+                    self._base_eval_env if self._base_eval_env is not None else env
+                )
                 cached = make_ppo_eval_fn(
                     eval_target,
                     metric_fn=self.eval_metric_fn,
@@ -1602,7 +1611,9 @@ class ProteinSweep:
                                 "steps",
                                 int(
                                     round(
-                                        float(raw_params.get("train.total_timesteps", 1))
+                                        float(
+                                            raw_params.get("train.total_timesteps", 1)
+                                        )
                                     )
                                 ),
                             )

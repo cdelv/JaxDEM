@@ -88,6 +88,9 @@ class TrajectoryData:
     inverting saturated actions. ``log_prob`` still records transformed density.
     """
 
+    comm_graph: Any | None = None
+    """Optional precomputed :class:`CommGraph` for agent-communicating models."""
+
 
 @jax.tree_util.register_dataclass
 @dataclass(slots=True)
@@ -205,7 +208,22 @@ class Trainer(Factory, ABC):
 
         obs = env.observation(env)  # shape: (N_envs, N_agents, *)
         agent_mask = env.agent_mask(env)
-        pi, value = model(obs, sequence=False)
+        use_comm_graph = bool(getattr(model, "requires_comm_graph", False))
+        comm_graph: Any | None = None
+        if use_comm_graph:
+            from ..models.comm_gnn import build_env_comm_graph
+
+            comm_graph = build_env_comm_graph(
+                env,
+                agent_mask,
+                top_k=model.top_k,
+                comm_range=model.comm_range,
+            )
+            pi, value = model(
+                obs, sequence=False, agent_mask=agent_mask, graph=comm_graph
+            )
+        else:
+            pi, value = model(obs, sequence=False)
         from ..action_spaces import Transformed
 
         latent_action = latent_log_prob = None
@@ -240,7 +258,22 @@ class Trainer(Factory, ABC):
             # Copy variables here so they belong to this conditional trace.
             boot_model, *_ = nnx.merge(graphdef, nnx.state((model, *rest)), copy=True)
             boot_model.eval()
-            _, bootstrap = boot_model(curr_env.observation(curr_env), sequence=False)
+            boot_obs = curr_env.observation(curr_env)
+            if use_comm_graph:
+                from ..models.comm_gnn import build_env_comm_graph
+
+                boot_mask = curr_env.agent_mask(curr_env)
+                boot_graph = build_env_comm_graph(
+                    curr_env,
+                    boot_mask,
+                    top_k=boot_model.top_k,
+                    comm_range=boot_model.comm_range,
+                )
+                _, bootstrap = boot_model(
+                    boot_obs, sequence=False, agent_mask=boot_mask, graph=boot_graph
+                )
+            else:
+                _, bootstrap = boot_model(boot_obs, sequence=False)
             return jnp.squeeze(bootstrap, -1)
 
         # Combine truncation bootstrap evaluation and episode reset behind a
@@ -284,6 +317,7 @@ class Trainer(Factory, ABC):
             bootstrap_value=jnp.broadcast_to(bootstrap_value, reward.shape),
             latent_action=latent_action,
             latent_log_prob=latent_log_prob,
+            comm_graph=comm_graph,
         )
 
         # Reset recurrent state before the next transition.
