@@ -31,6 +31,7 @@ from ._partition import (
     _build_dense_cell_table,
     _can_use_sorted_order,
     _compacted_stencil_decode,
+    _cpu_stencil_loop,
     _dedup_periodic_stencil,
     _dedup_stencil_hashes,
     _dense_grid_stats,
@@ -40,7 +41,6 @@ from ._partition import (
     _force_only_pair_fn,
     _force_pair_fn,
     _get_spatial_partition,
-    _grid_hash,
     _loose_cell_aabbs,
     _neighbor_hashes_from_coords,
     _permute_state,
@@ -414,119 +414,44 @@ def _dense_sorted_traverse(
             ) -> tuple[Any, jax.Array]:
                 """On-the-fly unrolled stencil cell loop on CPU for large N."""
                 (
-                    d_coords_s,
-                    d_cell_offsets,
-                    d_dims_i,
-                    d_strides_i,
-                    _d_eff_cs,
-                    d_perm,
-                    d_hash_overflow,
-                    _d_cc,
-                    _d_ch,
-                    _d_sr,
-                    d_counts,
-                    _d_gd,
-                    _d_gs,
-                    _d_nm,
-                    d_offsets_mask,
-                    d_iota,
-                    _d_zero_single,
-                    d_init_acc,
-                    d_interact_same,
-                    _d_orig_state,
+                    d_coords_s, d_cell_offsets, d_dims_i, d_strides_i, _,
+                    d_perm, d_hash_overflow, _, _, _, d_counts, _, _, _,
+                    d_offsets_mask, d_iota, _, d_init_acc, d_interact_same, _,
                 ) = disc
                 max_cc = _shared_max(jnp.max(d_counts, initial=0))
-                m_cells = int(d_offsets_mask.shape[0])
-                block_m = 3 if (m_cells % 3 == 0) else 1
-                block_w = 4
-                n_kit = (max_cc + block_w - 1) // block_w
                 empty_hist = sy.force_model.init_history((N,), ps.shape[-1])
-                has_bonds = st_s.bond_id.shape[-1] > 0
 
-                def cell_bounds(m: jax.Array) -> tuple[jax.Array, jax.Array]:
-                    raw = d_coords_s + d_offsets_mask[m][None, :]
-                    if periodic:
-                        wrapped = jnp.where(
-                            raw < 0,
-                            raw + d_dims_i,
-                            jnp.where(raw >= d_dims_i, raw - d_dims_i, raw),
-                        )
-                        h = _grid_hash(wrapped, d_strides_i)
-                        return d_cell_offsets[h], d_cell_offsets[h + 1]
-                    in_b = jnp.all((raw >= 0) & (raw < d_dims_i), axis=-1)
-                    safe_raw = jnp.where(in_b[:, None], raw, 0)
-                    h = _grid_hash(safe_raw, d_strides_i)
-                    return (
-                        jnp.where(in_b, d_cell_offsets[h], 0),
-                        jnp.where(in_b, d_cell_offsets[h + 1], 0),
-                    )
-
-                def eval_one(s0: jax.Array, e0: jax.Array, kit: jax.Array) -> Any:
-                    k = s0 + kit
+                def step(k: jax.Array, e0: jax.Array, acc: Any) -> Any:
                     sk = jnp.minimum(k, N - 1)
-                    if st_s.only_spheres:
-                        elig = sk != d_iota
-                        if has_bonds:
-                            is_bonded = jnp.any(
-                                st_s.bond_id[sk] == st_s.orig_id[..., None], axis=-1
-                            )
-                            elig = elig & (~is_bonded | d_interact_same)
-                    else:
-                        elig = valid_interaction_mask(
-                            st_s.clump_id[sk],
-                            st_s.clump_id,
-                            st_s.bond_id[sk],
-                            st_s.orig_id,
-                            d_interact_same,
-                        ).astype(bool)
+                    ci, cj = (
+                        (sk, d_iota)
+                        if st_s.only_spheres
+                        else (st_s.clump_id[sk], st_s.clump_id)
+                    )
+                    elig = valid_interaction_mask(
+                        ci, cj, st_s.bond_id[sk], st_s.orig_id, d_interact_same
+                    ).astype(bool)
                     valid = (k < e0) & elig
                     j = jnp.where(valid, sk, d_iota)
                     f, t, _ = jax.vmap(
                         lambda a, b, h: sy.force_model.force(
-                            a,
-                            b,
-                            ps,
-                            st_s,
-                            sy,
-                            h,
-                            advance_history=False,
-                            quasistatic=quasistatic_p,
+                            a, b, ps, st_s, sy, h,
+                            advance_history=False, quasistatic=quasistatic_p,
                         )
                     )(d_iota, j, empty_hist)
-                    vf = valid.astype(f.dtype)[:, None]
+                    df = valid.astype(f.dtype)[:, None] * f
                     if not want_torque:
-                        return vf * f
-                    return vf * f, valid.astype(t.dtype)[:, None] * t
-
-                def one_cell(m: jax.Array, acc: Any) -> Any:
-                    s0, e0 = cell_bounds(m)
-
-                    def k_body(it: jax.Array, c: Any) -> Any:
-                        base = it * block_w
-                        if not want_torque:
-                            for lane in range(block_w):
-                                c = c + eval_one(s0, e0, base + lane)
-                            return c
-                        f_c, t_c = c
-                        for lane in range(block_w):
-                            df, dt = eval_one(s0, e0, base + lane)
-                            f_c = f_c + df
-                            t_c = t_c + dt
-                        return f_c, t_c
-
-                    acc = k_body(jnp.asarray(0, dtype=int), acc)
-                    return jax.lax.fori_loop(1, n_kit, k_body, acc)
-
-                def m_body(mi: jax.Array, acc: Any) -> Any:
-                    base_m = mi * block_m
-                    for dm in range(block_m):
-                        acc = one_cell(base_m + dm, acc)
-                    return acc
+                        return acc + df
+                    return acc[0] + df, acc[1] + valid.astype(t.dtype)[:, None] * t
 
                 init_s = jax.tree.map(
                     lambda x: jnp.zeros((N,) + x.shape, dtype=x.dtype), d_init_acc
                 )
-                acc_s = jax.lax.fori_loop(0, m_cells // block_m, m_body, init_s)
+                acc_s = _cpu_stencil_loop(
+                    d_coords_s, d_offsets_mask, d_dims_i, d_strides_i,
+                    d_cell_offsets, max_cc, periodic, init_s, step,
+                    peel_first_k=True,
+                )
                 acc_out = jax.tree.map(
                     lambda a: jnp.empty_like(a).at[d_perm].set(a, unique_indices=True),
                     acc_s,

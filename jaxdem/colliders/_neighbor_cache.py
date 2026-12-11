@@ -26,12 +26,12 @@ from ._partition import (
     _build_dense_cell_table,
     _capacity_offsets,
     _compacted_stencil_decode,
+    _cpu_stencil_loop,
     _dedup_periodic_stencil,
     _dense_grid_stats,
     _dense_stencil_prefix_batch,
     _effective_cell_size,
     _get_spatial_partition_grid,
-    _grid_hash,
     _loose_cell_aabbs,
     _neighbor_hashes_from_coords,
     _prepare_dense_grid,
@@ -247,18 +247,21 @@ def _fixed_pool_reduce(
     return totals, jnp.concatenate(chunks, axis=0)
 
 
-def pair_sources(col: Any) -> jax.Array:
-    """Decode CSR source IDs for operations that need a flat edge list."""
-    capacity = col.neighbor_list.size
-    n = col.row_offsets.shape[0] - 1
+def _csr_sources(row_offsets: Any, capacity: int) -> jax.Array:
+    n = row_offsets.shape[0] - 1
     if capacity == 0:
         return jnp.empty((0,), dtype=int)
     # Duplicate starts belong to empty rows; the last row at that offset wins.
     starts = (
-        jnp.zeros(capacity + 1, dtype=int).at[col.row_offsets[:-1]].max(jnp.arange(n))
+        jnp.zeros(capacity + 1, dtype=int).at[row_offsets[:-1]].max(jnp.arange(n))
     )
     sources = jax.lax.cummax(starts, axis=0)[:-1]
-    return jnp.where(jnp.arange(capacity) < col.row_offsets[-1], sources, n)
+    return jnp.where(jnp.arange(capacity) < row_offsets[-1], sources, n)
+
+
+def pair_sources(col: Any) -> jax.Array:
+    """Decode CSR source IDs for operations that need a flat edge list."""
+    return _csr_sources(col.row_offsets, col.neighbor_list.size)
 
 
 def build_pairs(
@@ -1193,11 +1196,6 @@ def _dense_sorted_search_pairs(
         def run_cpu_cell_loop() -> tuple[Any, ...]:
             """On-the-fly stencil cell loop on CPU (avoids binary search and width cap)."""
             max_cc = _shared_max(jnp.max(cell_counts, initial=0))
-            m_cells = int(offsets_mask.shape[0])
-            block_m = 3 if (m_cells % 3 == 0) else 1
-            block_w = 4
-            n_kit = (max_cc + block_w - 1) // block_w
-            simple_spheres = bool(state.only_spheres) and bonds_s.shape[-1] == 0
             pr_s = (
                 None
                 if search_radii_s is None
@@ -1205,35 +1203,17 @@ def _dense_sorted_search_pairs(
             )
             sr_skin = None if search_radii_s is None else search_radii_s + skin
 
-            def cell_bounds(m: Any) -> tuple[Any, Any]:
-                raw = coords_s + offsets_mask[m][None, :]
-                if periodic:
-                    wrapped = jnp.where(
-                        raw < 0,
-                        raw + dims_i,
-                        jnp.where(raw >= dims_i, raw - dims_i, raw),
-                    )
-                    h = _grid_hash(wrapped, strides_i)
-                    return cell_offsets[h], cell_offsets[h + 1]
-                in_b = jnp.all((raw >= 0) & (raw < dims_i), axis=-1)
-                safe_raw = jnp.where(in_b[:, None], raw, 0)
-                h = _grid_hash(safe_raw, strides_i)
-                return (
-                    jnp.where(in_b, cell_offsets[h], 0),
-                    jnp.where(in_b, cell_offsets[h + 1], 0),
-                )
-
             def pair_valid(k: Any, e0: Any) -> tuple[Any, Any]:
                 sk = jnp.minimum(k, n - 1)
                 if pr_s is not None and sr_skin is not None:
                     pr_k = pr_s[sk]
-                    dr = system.domain.displacement(pos_s, pr_k[:, :-1], system)
-                    dist_sq = norm2(dr)
+                    dist_sq = norm2(
+                        system.domain.displacement(pos_s, pr_k[:, :-1], system)
+                    )
                     reach = sr_skin + pr_k[:, -1]
                     val = (k < e0) & (dist_sq <= cutoff_sq) & (dist_sq <= reach * reach)
                 else:
-                    dr = system.domain.displacement(pos_s, pos_s[sk], system)
-                    dist_sq = norm2(dr)
+                    dist_sq = norm2(system.domain.displacement(pos_s, pos_s[sk], system))
                     val = (k < e0) & (dist_sq <= cutoff_sq)
                 if aabb_c_s is not None and aabb_h_s is not None:
                     dr_ab = system.domain.displacement(aabb_c_s, aabb_c_s[sk], system)
@@ -1242,44 +1222,21 @@ def _dense_sorted_search_pairs(
                         & (aabb_h_s[:, 0] >= 0.0)
                         & (aabb_h_s[sk, 0] >= 0.0)
                         & jnp.all(
-                            jnp.abs(dr_ab) <= aabb_h_s + aabb_h_s[sk] + skin,
-                            axis=-1,
+                            jnp.abs(dr_ab) <= aabb_h_s + aabb_h_s[sk] + skin, axis=-1
                         )
                     )
-                if simple_spheres:
-                    val = val & (sk != iota)
-                else:
-                    val = val & valid_interaction_mask(
-                        clumps_s[sk], clumps_s, bonds_s[sk], perm, interact_same
-                    ).astype(bool)
+                ci, cj = (sk, iota) if state.only_spheres else (clumps_s[sk], clumps_s)
+                val = val & valid_interaction_mask(
+                    ci, cj, bonds_s[sk], perm, interact_same
+                ).astype(bool)
                 return sk, val
 
-            def count_one(m: Any, cnt: Any) -> Any:
-                s0, e0 = cell_bounds(m)
-
-                def k_body(it: Any, c: Any) -> Any:
-                    base = it * block_w
-                    for lane in range(block_w):
-                        c = c + pair_valid(s0 + (base + lane), e0)[1].astype(int)
-                    return c
-
-                return jax.lax.fori_loop(0, n_kit, k_body, cnt)
-
-            def count_m(mi: Any, cnt: Any) -> Any:
-                base_m = mi * block_m
-                for dm in range(block_m):
-                    cnt = count_one(base_m + dm, cnt)
-                return cnt
-
-            cnt_s = jax.lax.fori_loop(
-                0,
-                m_cells // block_m,
-                count_m,
+            cnt_s = _cpu_stencil_loop(
+                coords_s, offsets_mask, dims_i, strides_i, cell_offsets, max_cc, periodic,
                 jnp.zeros_like(cell_counts, shape=(n,), dtype=int),
+                lambda k, e0, c: c + pair_valid(k, e0)[1].astype(int),
             )
-            counts = (
-                jnp.empty_like(cnt_s).at[perm].set(cnt_s, unique_indices=True)
-            )
+            counts = jnp.empty_like(cnt_s).at[perm].set(cnt_s, unique_indices=True)
             if capacity is None:
                 return counts, hash_overflow
             offsets, pair_overflow = _capacity_offsets(counts, capacity)
@@ -1287,35 +1244,18 @@ def _dense_sorted_search_pairs(
             neighbors = jnp.full_like(counts, -1, shape=(capacity,), dtype=int)
             if capacity == 0:
                 return neighbors, offsets, overflow
-            base_all = offsets[perm]
-            end_all = offsets[perm + 1]
+            base_all, end_all = offsets[perm], offsets[perm + 1]
 
-            def fill_one(m: Any, carry: tuple[Any, Any]) -> tuple[Any, Any]:
+            def fill_step(k: Any, e0: Any, carry: tuple[Any, Any]) -> tuple[Any, Any]:
                 cur, nb = carry
-                s0, e0 = cell_bounds(m)
+                sk, val = pair_valid(k, e0)
+                w = jnp.where(val & (cur < end_all), cur, capacity)
+                nb = nb.at[w].set(perm[sk], unique_indices=True, mode="drop")
+                return cur + val.astype(int), nb
 
-                def k_body(it: Any, kc: tuple[Any, Any]) -> tuple[Any, Any]:
-                    cur_k, nb_k = kc
-                    base = it * block_w
-                    for lane in range(block_w):
-                        sk, val = pair_valid(s0 + (base + lane), e0)
-                        w = jnp.where(val & (cur_k < end_all), cur_k, capacity)
-                        nb_k = nb_k.at[w].set(
-                            perm[sk], unique_indices=True, mode="drop"
-                        )
-                        cur_k = cur_k + val.astype(int)
-                    return cur_k, nb_k
-
-                return jax.lax.fori_loop(0, n_kit, k_body, (cur, nb))
-
-            def fill_m(mi: Any, carry: tuple[Any, Any]) -> tuple[Any, Any]:
-                base_m = mi * block_m
-                for dm in range(block_m):
-                    carry = fill_one(base_m + dm, carry)
-                return carry
-
-            _, neighbors = jax.lax.fori_loop(
-                0, m_cells // block_m, fill_m, (base_all, neighbors)
+            _, neighbors = _cpu_stencil_loop(
+                coords_s, offsets_mask, dims_i, strides_i, cell_offsets, max_cc, periodic,
+                (base_all, neighbors), fill_step,
             )
             return neighbors, offsets, overflow
 
@@ -1681,6 +1621,24 @@ def remap_history(
     return jnp.where(found, old[order[idx]], initialized)
 
 
+def _remap_csr_sort(
+    old_history: Any,
+    initialized: Any,
+    old_offsets: Any,
+    old_dst: Any,
+    new_offsets: Any,
+    new_dst: Any,
+) -> Any:
+    return remap_history(
+        old_history,
+        _csr_sources(old_offsets, old_dst.size),
+        old_dst,
+        _csr_sources(new_offsets, new_dst.size),
+        new_dst,
+        initialized,
+    )
+
+
 @jax.custom_jvp
 def _remap_csr_history_cpu(
     old_history: Any,
@@ -1691,13 +1649,10 @@ def _remap_csr_history_cpu(
     new_dst: Any,
 ) -> Any:
     """Remap CSR pair history by scanning each particle's old row on CPU."""
-    if old_dst.size == 0 or old_history.size == 0 or new_dst.size == 0:
-        return initialized
     n = int(old_offsets.shape[0]) - 1
-    if n == 0:
+    if n == 0 or old_dst.size == 0 or old_history.size == 0 or new_dst.size == 0:
         return initialized
-    old_cap = old_dst.size
-    new_cap = new_dst.size
+    old_cap, new_cap = old_dst.size, new_dst.size
     os, oe = old_offsets[:-1], old_offsets[1:]
     ns, ne = new_offsets[:-1], new_offsets[1:]
     max_old = _shared_max(jnp.max(oe - os, initial=0))
@@ -1708,16 +1663,14 @@ def _remap_csr_history_cpu(
     def _scan_rows(_: Any) -> Any:
         def new_lane_body(l_new: Any, h_out: Any) -> Any:
             slots_new = ns + l_new
-            in_new = slots_new < ne
             safe_new = jnp.minimum(slots_new, new_cap - 1)
             dst_new = new_dst[safe_new]
-            valid_new = in_new & (dst_new >= 0)
+            valid_new = (slots_new < ne) & (dst_new >= 0)
 
             def old_lane_body(l_old: Any, h_val: Any) -> Any:
                 slots_old = os + l_old
-                in_old = slots_old < oe
                 safe_old = jnp.minimum(slots_old, old_cap - 1)
-                hit = valid_new & in_old & (old_dst[safe_old] == dst_new)
+                hit = valid_new & (slots_old < oe) & (old_dst[safe_old] == dst_new)
                 return jnp.where(
                     hit.reshape((n,) + hist_extra), old_history[safe_old], h_val
                 )
@@ -1730,37 +1683,27 @@ def _remap_csr_history_cpu(
 
         return jax.lax.fori_loop(0, max_new, new_lane_body, initialized)
 
-    def _fallback(_: Any) -> Any:
-        old_src = pair_sources(
-            type("_C", (), {"neighbor_list": old_dst, "row_offsets": old_offsets})()
-        )
-        new_src = pair_sources(
-            type("_C", (), {"neighbor_list": new_dst, "row_offsets": new_offsets})()
-        )
-        return remap_history(
-            old_history, old_src, old_dst, new_src, new_dst, initialized
-        )
-
-    return jax.lax.cond(use_local, _scan_rows, _fallback, None)
+    return jax.lax.cond(
+        use_local,
+        _scan_rows,
+        lambda _: _remap_csr_sort(
+            old_history, initialized, old_offsets, old_dst, new_offsets, new_dst
+        ),
+        None,
+    )
 
 
 @_remap_csr_history_cpu.defjvp
 def _remap_csr_history_cpu_jvp(primals: Any, tangents: Any) -> Any:
     p_oh, p_init, p_ooff, p_odst, p_noff, p_ndst = primals
     t_oh, t_init, *_ = tangents
-
-    def _pure(oh: Any, init: Any) -> Any:
-        old_src = pair_sources(
-            type("_C", (), {"neighbor_list": p_odst, "row_offsets": p_ooff})()
-        )
-        new_src = pair_sources(
-            type("_C", (), {"neighbor_list": p_ndst, "row_offsets": p_noff})()
-        )
-        return remap_history(oh, old_src, p_odst, new_src, p_ndst, init)
-
     return (
         _remap_csr_history_cpu(*primals),
-        jax.jvp(_pure, (p_oh, p_init), (t_oh, t_init))[1],
+        jax.jvp(
+            lambda oh, init: _remap_csr_sort(oh, init, p_ooff, p_odst, p_noff, p_ndst),
+            (p_oh, p_init),
+            (t_oh, t_init),
+        )[1],
     )
 
 
@@ -1841,28 +1784,12 @@ def _build_one_cache(
     def _remap_fallback() -> Any:
         from ._pallas import has_manual_axes
 
-        def _remap_sort() -> Any:
-            return remap_history(
-                col.history,
-                pair_sources(col),
-                col.neighbor_list,
-                pair_sources(replace(col, neighbor_list=nl, row_offsets=offsets)),
-                nl,
-                initialized,
-            )
-
+        args = (col.history, initialized, col.row_offsets, col.neighbor_list, offsets, nl)
         if has_manual_axes(state, system):
-            return _remap_sort()
+            return _remap_csr_sort(*args)
         return jax.lax.platform_dependent(
-            cpu=lambda: _remap_csr_history_cpu(
-                col.history,
-                initialized,
-                col.row_offsets,
-                col.neighbor_list,
-                offsets,
-                nl,
-            ),
-            default=_remap_sort,
+            cpu=lambda: _remap_csr_history_cpu(*args),
+            default=lambda: _remap_csr_sort(*args),
         )
 
     history = jax.lax.cond(
@@ -2600,13 +2527,7 @@ def _eval_csr_cpu(
     advance_history: bool,
     quasistatic: bool,
 ) -> tuple[Any, Any, Any]:
-    """Evaluate CSR rows in L2/L3-friendly lane blocks via ``fori_loop`` on CPU.
-
-    Looping over ``0 .. max_deg`` in small unrolled lane blocks avoids
-    materializing ``(N, max_deg, dim)`` intermediates, removes the 15-branch
-    degree switch and two-tier dispatch reductions, and enables AVX2 FMA
-    accumulation without spilling L2/L3 cache at large ``N``.
-    """
+    """Evaluate CSR rows in L2/L3-friendly unrolled lane blocks on CPU."""
     col = system.collider
     n, capacity = state.N, col.neighbor_list.size
     h_cur = col.history
@@ -2614,8 +2535,7 @@ def _eval_csr_cpu(
         return jnp.zeros_like(state.force), jnp.zeros_like(state.torque), h_cur
 
     pos = state.pos
-    starts = col.row_offsets[:-1]
-    ends = col.row_offsets[1:]
+    starts, ends = col.row_offsets[:-1], col.row_offsets[1:]
     iota = jax.lax.iota(dtype=int, size=n)
     has_torque = system.force_model.has_pair_torque
     has_history = h_cur.size > 0
@@ -2630,105 +2550,55 @@ def _eval_csr_cpu(
         n_iters = (max_deg + block_w - 1) // block_w
         z_f = jnp.zeros((m, state.force.shape[-1]), dtype=state.force.dtype)
         z_t = jnp.zeros((m, state.torque.shape[-1]), dtype=state.torque.dtype)
+        empty_hist = system.force_model.init_history((m,), state.dim)
 
+        def eval_one(lane: Any, h_state: Any) -> tuple[Any, Any, Any, Any]:
+            slots = bs + lane
+            in_row = slots < be
+            safe = jnp.minimum(slots, capacity - 1)
+            nbr = col.neighbor_list[safe]
+            valid = in_row & (nbr >= 0)
+            j = jnp.where(valid, nbr, bi)
+            h_in = h_state[safe] if has_history else empty_hist
+            f, t, h_new = jax.vmap(
+                lambda a, b, h: system.force_model.force(
+                    a, b, pos, state, system, h,
+                    advance_history=advance_history, quasistatic=quasistatic,
+                )
+            )(bi, j, h_in)
+            df = valid.astype(f.dtype)[:, None] * f
+            dt = valid.astype(t.dtype)[:, None] * t if has_torque else None
+            if not write_history:
+                return df, dt, None, None
+            h_mask = valid.reshape((m,) + (1,) * (h_new.ndim - 1))
+            h_val = jnp.where(h_mask, h_new, empty_hist).astype(h_state.dtype)
+            return df, dt, jnp.where(in_row, slots, capacity), h_val
+
+        init_acc: Any = (z_f, z_t) if has_torque else z_f
         if not write_history:
-            empty_hist = system.force_model.init_history((m,), state.dim)
-
-            def eval_one(lane: Any) -> Any:
-                slots = bs + lane
-                in_row = slots < be
-                safe = jnp.minimum(slots, capacity - 1)
-                nbr = col.neighbor_list[safe]
-                valid = in_row & (nbr >= 0)
-                j = jnp.where(valid, nbr, bi)
-                h_in = h_cur[safe] if has_history else empty_hist
-                f, t, _ = jax.vmap(
-                    lambda a, b, h: system.force_model.force(
-                        a,
-                        b,
-                        pos,
-                        state,
-                        system,
-                        h,
-                        advance_history=advance_history,
-                        quasistatic=quasistatic,
-                    )
-                )(bi, j, h_in)
-                vf = valid.astype(f.dtype)[:, None]
-                if not has_torque:
-                    return vf * f
-                return vf * f, vf * t
-
-            def body_stateless(it: Any, carry: Any) -> Any:
+            def body_stateless(it: Any, acc: Any) -> Any:
                 base = it * block_w
-                if not has_torque:
-                    f_acc = carry
-                    for lane in range(block_w):
-                        f_acc = f_acc + eval_one(base + lane)
-                    return f_acc
-                f_acc, t_acc = carry
                 for lane in range(block_w):
-                    df, dt = eval_one(base + lane)
-                    f_acc = f_acc + df
-                    t_acc = t_acc + dt
-                return f_acc, t_acc
+                    df, dt, _, _ = eval_one(base + lane, h_buf)
+                    acc = (acc[0] + df, acc[1] + dt) if has_torque else (acc + df)
+                return acc
 
-            init = (z_f, z_t) if has_torque else z_f
-            return h_buf, jax.lax.fori_loop(0, n_iters, body_stateless, init)
+            return h_buf, jax.lax.fori_loop(0, n_iters, body_stateless, init_acc)
 
         lanes = jax.lax.iota(dtype=int, size=block_w)
-        empty_hist = system.force_model.init_history((block_w,), state.dim)
 
         def body_stateful(it: Any, carry: Any) -> Any:
-            base = it * block_w
-            f_acc, t_acc, h_state = carry
-
-            def eval_row(i: Any, s: Any, e: Any) -> Any:
-                slots = s + base + lanes
-                in_row = slots < e
-                safe = jnp.minimum(slots, capacity - 1)
-                nbr = col.neighbor_list[safe]
-                j = jnp.maximum(nbr, 0)
-                valid = in_row & (nbr >= 0)
-                f, t, h_new = jax.vmap(
-                    lambda b, h: system.force_model.force(
-                        i,
-                        b,
-                        pos,
-                        state,
-                        system,
-                        h,
-                        advance_history=advance_history,
-                        quasistatic=quasistatic,
-                    )
-                )(j, h_state[safe])
-                f_masked = jnp.where(valid[:, None], f, 0.0)
-                ft = (
-                    f_masked
-                    if not has_torque
-                    else (f_masked, jnp.where(valid[:, None], t, 0.0))
-                )
-                h_mask = valid.reshape(valid.shape + (1,) * (h_new.ndim - 1))
-                h_out = jnp.where(h_mask, h_new, empty_hist)
-                w_slots = jnp.where(in_row, slots, capacity)
-                return ft, h_out, w_slots
-
-            ft_raw, h_out, w_slots = jax.vmap(eval_row)(bi, bs, be)
-            h_state = h_state.at[w_slots].set(
-                h_out.astype(h_state.dtype), unique_indices=True, mode="drop"
-            )
+            acc, h_state = carry
+            df, dt, w_all, h_all = jax.vmap(
+                lambda lane: eval_one(it * block_w + lane, h_state), out_axes=1
+            )(lanes)
+            h_state = h_state.at[w_all].set(h_all, unique_indices=True, mode="drop")
             if has_torque:
-                return (
-                    f_acc + _vec_sum(ft_raw[0], 1),
-                    t_acc + _vec_sum(ft_raw[1], 1),
-                    h_state,
-                )
-            return f_acc + _vec_sum(ft_raw, 1), t_acc, h_state
+                return (acc[0] + _vec_sum(df, 1), acc[1] + _vec_sum(dt, 1)), h_state
+            return acc + _vec_sum(df, 1), h_state
 
-        f_out, t_out, h_buf = jax.lax.fori_loop(
-            0, n_iters, body_stateful, (z_f, z_t, h_buf)
-        )
-        return h_buf, (f_out, t_out) if has_torque else f_out
+        out, h_buf = jax.lax.fori_loop(0, n_iters, body_stateful, (init_acc, h_buf))
+        return h_buf, out
 
     rows_all = (iota, starts, ends)
     if n <= chunk_size:
@@ -2743,13 +2613,80 @@ def _eval_csr_cpu(
             out = jax.lax.map(lambda r: eval_chunk(h_cur, r)[1], grouped)
         out = jax.tree.map(lambda x: x.reshape((full,) + x.shape[2:]), out)
         if full < n:
-            h_out, tail = eval_chunk(
-                h_out, jax.tree.map(lambda x: x[full:], rows_all)
-            )
+            h_out, tail = eval_chunk(h_out, jax.tree.map(lambda x: x[full:], rows_all))
             out = jax.tree.map(lambda a, b: jnp.concatenate((a, b), axis=0), out, tail)
 
     force, torque = _finalize_csr_forces(state, system, out)
     return force, torque, h_out if write_history else h_cur
+
+
+def _bucketed_csr_forces_default(
+    state: Any,
+    system: Any,
+    quasistatic: bool,
+    *,
+    advance_history: bool = False,
+) -> tuple[Any, Any, Any]:
+    """Single-kernel degree-bucketed (or two-tier) CSR reduction."""
+    col = system.collider
+    n = state.N
+    deg = col.row_offsets[1:] - col.row_offsets[:-1]
+    max_deg = _shared_max(jnp.max(deg, initial=0))
+    has_history = col.history.size > 0
+    # Pass history as the explicit switch operand (not captured in `system`) so
+    # XLA can alias the large history buffer in place across switch branches.
+    h_op = col.history
+    sys_eval = (
+        replace(
+            system,
+            collider=replace(col, history=jnp.empty((0,), dtype=col.history.dtype)),
+        )
+        if has_history
+        else system
+    )
+    buckets: tuple[int, ...]
+    if has_history:
+        # Stateful force laws (e.g. Cundall-Strack, combiners) have large jaxprs;
+        # coarse buckets cut compile time 3x while keeping runtime throughput.
+        buckets = _CSR_STATEFUL_BUCKETS
+        branch_idx = sum((max_deg > b).astype(int) for b in buckets)
+        use_two_tier = False
+    else:
+        buckets = _CSR_DEGREE_BUCKETS
+        branch_idx, use_two_tier = _csr_dispatch_index(n, deg, max_deg)
+    branches: tuple[Any, ...] = tuple(
+        partial(
+            lambda w, h: _eval_csr_width(
+                state, sys_eval, advance_history, quasistatic, w, history=h
+            ),
+            b,
+        )
+        for b in buckets
+    ) + (
+        lambda h: _eval_csr_large(
+            state, sys_eval, advance_history, quasistatic, history=h
+        ),
+    )
+    if use_two_tier:
+        cap_tail = max(n // 16, 64)
+        branches = branches + tuple(
+            partial(
+                lambda bw, tw, h: _eval_csr_two_tier(
+                    state,
+                    sys_eval,
+                    advance_history,
+                    quasistatic,
+                    bw,
+                    cap_tail,
+                    tw,
+                    history=h,
+                ),
+                bw,
+                tw,
+            )
+            for bw, tw in _CSR_TWO_TIER_SPECS
+        )
+    return jax.lax.switch(branch_idx, branches, h_op)
 
 
 def _bucketed_csr_forces(
@@ -2759,80 +2696,19 @@ def _bucketed_csr_forces(
     *,
     advance_history: bool = False,
 ) -> tuple[Any, Any, Any]:
-    """Single-kernel degree-bucketed (or two-tier) CSR reduction."""
     from ._pallas import has_manual_axes
 
-    def _default_bucketed(st: Any, sy: Any) -> tuple[Any, Any, Any]:
-        col = sy.collider
-        n = st.N
-        deg = col.row_offsets[1:] - col.row_offsets[:-1]
-        max_deg = _shared_max(jnp.max(deg, initial=0))
-        has_history = col.history.size > 0
-        # Pass history as the explicit switch operand (not captured in `system`) so
-        # XLA can alias the large history buffer in place across switch branches.
-        h_op = col.history
-        sys_eval = (
-            replace(
-                sy,
-                collider=replace(
-                    col, history=jnp.empty((0,), dtype=col.history.dtype)
-                ),
-            )
-            if has_history
-            else sy
-        )
-        buckets: tuple[int, ...]
-        if has_history:
-            # Stateful force laws (e.g. Cundall-Strack, combiners) have large jaxprs;
-            # coarse buckets cut compile time 3x while keeping runtime throughput.
-            buckets = _CSR_STATEFUL_BUCKETS
-            branch_idx = sum((max_deg > b).astype(int) for b in buckets)
-            use_two_tier = False
-        else:
-            buckets = _CSR_DEGREE_BUCKETS
-            branch_idx, use_two_tier = _csr_dispatch_index(n, deg, max_deg)
-        branches: tuple[Any, ...] = tuple(
-            partial(
-                lambda w, h: _eval_csr_width(
-                    st, sys_eval, advance_history, quasistatic, w, history=h
-                ),
-                b,
-            )
-            for b in buckets
-        ) + (
-            lambda h: _eval_csr_large(
-                st, sys_eval, advance_history, quasistatic, history=h
-            ),
-        )
-        if use_two_tier:
-            cap_tail = max(n // 16, 64)
-            branches = branches + tuple(
-                partial(
-                    lambda bw, tw, h: _eval_csr_two_tier(
-                        st,
-                        sys_eval,
-                        advance_history,
-                        quasistatic,
-                        bw,
-                        cap_tail,
-                        tw,
-                        history=h,
-                    ),
-                    bw,
-                    tw,
-                )
-                for bw, tw in _CSR_TWO_TIER_SPECS
-            )
-        return jax.lax.switch(branch_idx, branches, h_op)
-
     if has_manual_axes(state, system):
-        return _default_bucketed(state, system)
-
+        return _bucketed_csr_forces_default(
+            state, system, quasistatic, advance_history=advance_history
+        )
     return jax.lax.platform_dependent(
         state,
         system,
         cpu=lambda st, sy: _eval_csr_cpu(st, sy, advance_history, quasistatic),
-        default=_default_bucketed,
+        default=lambda st, sy: _bucketed_csr_forces_default(
+            st, sy, quasistatic, advance_history=advance_history
+        ),
     )
 
 
@@ -2873,72 +2749,76 @@ def rebuild_and_forces(
         force, torque, _ = _bucketed_csr_forces(st, sys_new, quasistatic)
         return sys_new, force, torque
 
-    def _default_path(st: Any, sy: Any) -> tuple[Any, Any, Any]:
-        col, pos = sy.collider, st.pos
-        n = st.N
-        chk = _inspect_cache(st, sy, pos, horizon=col._check_horizon)
-        needs_check = _shared_any(chk.rebuild | chk.geometry_changed)
-
-        deg = col.row_offsets[1:] - col.row_offsets[:-1]
-        max_deg = _shared_max(jnp.max(deg, initial=0))
-        bucket_idx, use_two_tier = _csr_dispatch_index(n, deg, max_deg)
-        dispatch_idx = jnp.where(needs_check, 0, bucket_idx + 1)
-
-        def do_rebuild_and_eval(_: Any) -> tuple[Any, Any, Any]:
-            sys_new = check_and_rebuild(st, sy)
-            col_new = sys_new.collider
-            max_d = _shared_max(
-                jnp.max(col_new.row_offsets[1:] - col_new.row_offsets[:-1], initial=0)
-            )
-            coarse = (0, 8, 16, 32, 64)
-            idx = sum((max_d > b).astype(int) for b in coarse)
-            f, t, _ = jax.lax.switch(
-                idx,
-                tuple(
-                    partial(
-                        lambda w, _: _eval_csr_width(
-                            st, sys_new, False, quasistatic, w
-                        ),
-                        b,
-                    )
-                    for b in coarse
-                )
-                + (lambda _: _eval_csr_large(st, sys_new, False, quasistatic),),
-                None,
-            )
-            return col_new, f, t
-
-        def do_width(w: int, _: Any) -> tuple[Any, Any, Any]:
-            f, t, _ = _eval_csr_width(st, sy, False, quasistatic, w)
-            return col, f, t
-
-        def do_large(_: Any) -> tuple[Any, Any, Any]:
-            f, t, _ = _eval_csr_large(st, sy, False, quasistatic)
-            return col, f, t
-
-        branches: tuple[Any, ...] = (
-            (do_rebuild_and_eval,)
-            + tuple(partial(do_width, b) for b in _CSR_DEGREE_BUCKETS)
-            + (do_large,)
-        )
-        if use_two_tier:
-            cap_tail = max(n // 16, 64)
-
-            def do_two_tier(bw: int, tw: int, _: Any) -> tuple[Any, Any, Any]:
-                f, t, _ = _eval_csr_two_tier(
-                    st, sy, False, quasistatic, bw, cap_tail, tw
-                )
-                return col, f, t
-
-            branches = branches + tuple(
-                partial(do_two_tier, bw, tw) for bw, tw in _CSR_TWO_TIER_SPECS
-            )
-        new_col, force, torque = jax.lax.switch(dispatch_idx, branches, None)
-        return replace(sy, collider=new_col), force, torque
-
     return jax.lax.platform_dependent(
-        state, system, cpu=_cpu_path, default=_default_path
+        state,
+        system,
+        cpu=_cpu_path,
+        default=lambda st, sy: _rebuild_and_forces_switch(st, sy, quasistatic),
     )
+
+
+def _rebuild_and_forces_switch(
+    state: Any, system: Any, quasistatic: bool
+) -> tuple[Any, Any, Any]:
+    col, pos = system.collider, state.pos
+    n = state.N
+    chk = _inspect_cache(state, system, pos, horizon=col._check_horizon)
+    needs_check = _shared_any(chk.rebuild | chk.geometry_changed)
+
+    deg = col.row_offsets[1:] - col.row_offsets[:-1]
+    max_deg = _shared_max(jnp.max(deg, initial=0))
+    bucket_idx, use_two_tier = _csr_dispatch_index(n, deg, max_deg)
+    dispatch_idx = jnp.where(needs_check, 0, bucket_idx + 1)
+
+    def do_rebuild_and_eval(_: Any) -> tuple[Any, Any, Any]:
+        sys_new = check_and_rebuild(state, system)
+        col_new = sys_new.collider
+        max_d = _shared_max(
+            jnp.max(col_new.row_offsets[1:] - col_new.row_offsets[:-1], initial=0)
+        )
+        coarse = (0, 8, 16, 32, 64)
+        idx = sum((max_d > b).astype(int) for b in coarse)
+        f, t, _ = jax.lax.switch(
+            idx,
+            tuple(
+                partial(
+                    lambda w, _: _eval_csr_width(state, sys_new, False, quasistatic, w),
+                    b,
+                )
+                for b in coarse
+            )
+            + (lambda _: _eval_csr_large(state, sys_new, False, quasistatic),),
+            None,
+        )
+        return col_new, f, t
+
+    def do_width(w: int, _: Any) -> tuple[Any, Any, Any]:
+        f, t, _ = _eval_csr_width(state, system, False, quasistatic, w)
+        return col, f, t
+
+    def do_large(_: Any) -> tuple[Any, Any, Any]:
+        f, t, _ = _eval_csr_large(state, system, False, quasistatic)
+        return col, f, t
+
+    branches: tuple[Any, ...] = (
+        (do_rebuild_and_eval,)
+        + tuple(partial(do_width, b) for b in _CSR_DEGREE_BUCKETS)
+        + (do_large,)
+    )
+    if use_two_tier:
+        cap_tail = max(n // 16, 64)
+
+        def do_two_tier(bw: int, tw: int, _: Any) -> tuple[Any, Any, Any]:
+            f, t, _ = _eval_csr_two_tier(
+                state, system, False, quasistatic, bw, cap_tail, tw
+            )
+            return col, f, t
+
+        branches = branches + tuple(
+            partial(do_two_tier, bw, tw) for bw, tw in _CSR_TWO_TIER_SPECS
+        )
+    new_col, force, torque = jax.lax.switch(dispatch_idx, branches, None)
+    return replace(system, collider=new_col), force, torque
 
 
 @rebuild_and_forces.defjvp

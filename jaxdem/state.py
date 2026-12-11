@@ -2952,32 +2952,29 @@ _STATE_META_FIELDS: tuple[str, ...] = ("only_spheres",)
 _STATE_DATA_FIELDS: tuple[str, ...] = tuple(
     f.name for f in dataclasses.fields(State) if f.name not in _STATE_META_FIELDS
 )
+_STATE_DATA_KEYS: tuple[jax.tree_util.GetAttrKey, ...] = tuple(
+    jax.tree_util.GetAttrKey(name) for name in _STATE_DATA_FIELDS
+)
+
+
+def _state_flatten(state: State) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    return (
+        tuple(getattr(state, name) for name in _STATE_DATA_FIELDS),
+        tuple(getattr(state, name) for name in _STATE_META_FIELDS),
+    )
 
 
 def _state_flatten_with_keys(
     state: State,
 ) -> tuple[tuple[tuple[jax.tree_util.GetAttrKey, Any], ...], tuple[Any, ...]]:
-    children = tuple(
-        (jax.tree_util.GetAttrKey(name), getattr(state, name))
-        for name in _STATE_DATA_FIELDS
-    )
-    aux = tuple(getattr(state, name) for name in _STATE_META_FIELDS)
-    return children, aux
-
-
-def _state_flatten(state: State) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
-    children = tuple(getattr(state, name) for name in _STATE_DATA_FIELDS)
-    aux = tuple(getattr(state, name) for name in _STATE_META_FIELDS)
-    return children, aux
+    children, aux = _state_flatten(state)
+    return tuple(zip(_STATE_DATA_KEYS, children, strict=True)), aux
 
 
 def _state_unflatten(aux: tuple[Any, ...], children: Iterable[Any]) -> State:
     kwargs: dict[str, Any] = dict(zip(_STATE_DATA_FIELDS, children, strict=True))
     kwargs.update(zip(_STATE_META_FIELDS, aux, strict=True))
-    # Preserve the already-consistent `_pos_p_rot` leaf across JAX pytree
-    # unflattens (jit/vmap/cond/switch/scan) without re-rotating `pos_p`.
-    # Direct construction, dataclasses.replace, and attribute assignment still
-    # refresh `_pos_p_rot`.
+    # Preserve `_pos_p_rot` across JAX pytree unflattens without re-rotating `pos_p`.
     with _suspend_rotation_cache_refresh():
         return State(**kwargs)
 

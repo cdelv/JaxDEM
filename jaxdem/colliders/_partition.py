@@ -308,6 +308,59 @@ def _grid_hash(coords: jax.Array, strides: jax.Array) -> jax.Array:
     return jnp.dot(coords, strides)
 
 
+def _cpu_stencil_loop(
+    coords_s: jax.Array,
+    offsets_mask: jax.Array,
+    dims_i: jax.Array,
+    strides_i: jax.Array,
+    cell_offsets: jax.Array,
+    max_cc: jax.Array,
+    periodic: bool,
+    init: Any,
+    step_fn: Callable[[jax.Array, jax.Array, Any], Any],
+    *,
+    peel_first_k: bool = False,
+) -> Any:
+    """Unrolled (3x4) on-the-fly stencil cell loop for CPU traversal."""
+    m_cells = int(offsets_mask.shape[0])
+    block_m = 3 if (m_cells % 3 == 0) else 1
+    block_w = 4
+    n_kit = (max_cc + block_w - 1) // block_w
+
+    def one_cell(m: Any, acc: Any) -> Any:
+        raw = coords_s + offsets_mask[m][None, :]
+        if periodic:
+            wrapped = jnp.where(
+                raw < 0, raw + dims_i, jnp.where(raw >= dims_i, raw - dims_i, raw)
+            )
+            h = _grid_hash(wrapped, strides_i)
+            s0, e0 = cell_offsets[h], cell_offsets[h + 1]
+        else:
+            in_b = jnp.all((raw >= 0) & (raw < dims_i), axis=-1)
+            h = _grid_hash(jnp.where(in_b[:, None], raw, 0), strides_i)
+            s0 = jnp.where(in_b, cell_offsets[h], 0)
+            e0 = jnp.where(in_b, cell_offsets[h + 1], 0)
+
+        def k_body(it: Any, c: Any) -> Any:
+            base = it * block_w
+            for lane in range(block_w):
+                c = step_fn(s0 + (base + lane), e0, c)
+            return c
+
+        if peel_first_k:
+            acc = k_body(jnp.asarray(0, dtype=int), acc)
+            return jax.lax.fori_loop(1, n_kit, k_body, acc)
+        return jax.lax.fori_loop(0, n_kit, k_body, acc)
+
+    def m_body(mi: Any, acc: Any) -> Any:
+        base_m = mi * block_m
+        for dm in range(block_m):
+            acc = one_cell(base_m + dm, acc)
+        return acc
+
+    return jax.lax.fori_loop(0, m_cells // block_m, m_body, init)
+
+
 @partial(jax.jit, static_argnames=("tail_sentinel",))
 @partial(jax.named_call, name="cell_list._get_spatial_partition_grid")
 def _get_spatial_partition_grid(
