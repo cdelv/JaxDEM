@@ -1741,20 +1741,21 @@ class _CacheCheck:
     metric: Any
     cutoff: Any
     facet_id: Any
-    max_disp2: Any
+    pos: Any
     displacement: Any | None
     rebuild: Any
     geometry_changed: Any
 
-    def travel_displacement(self) -> Any:
+    def travel_displacement(self, col: Any) -> Any:
         if self.displacement is not None:
             return self.displacement
-        return 2.0 * jnp.sqrt(jax.lax.stop_gradient(self.max_disp2))
+        max_disp2 = jnp.max(norm2(self.pos - col.old_pos), initial=0.0)
+        return 2.0 * jnp.sqrt(jax.lax.stop_gradient(max_disp2))
 
     def needs_rebuild(self, domain: Any, col: Any) -> Any:
         drift = domain.search_geometry_drift(col.metric_snapshot, col.old_pos)
         return self.rebuild | (
-            self.geometry_changed & (self.travel_displacement() + drift > col.skin)
+            self.geometry_changed & (self.travel_displacement(col) + drift > col.skin)
         )
 
 
@@ -1808,12 +1809,10 @@ def _inspect_cache(state: Any, system: Any, pos: Any, *, horizon: int) -> _Cache
 
     if horizon > 0:
         displacement = 2.0 * _motion_bound(state, system, pos, horizon)
-        max_disp2 = None
         skin_spent = displacement > col.skin
     else:
-        max_disp2 = jnp.max(norm2(pos - col.old_pos), initial=0.0)
         displacement = None
-        skin_spent = 4.0 * max_disp2 > col.skin * col.skin
+        skin_spent = jnp.any(4.0 * norm2(pos - col.old_pos) > col.skin * col.skin)
 
     rebuild = (
         skin_spent
@@ -1829,7 +1828,7 @@ def _inspect_cache(state: Any, system: Any, pos: Any, *, horizon: int) -> _Cache
         metric=metric,
         cutoff=cutoff,
         facet_id=facet_id,
-        max_disp2=max_disp2,
+        pos=pos,
         displacement=displacement,
         rebuild=rebuild,
         geometry_changed=geometry_changed,
