@@ -2338,6 +2338,135 @@ def _eval_csr_large(
 _CSR_STATEFUL_BUCKETS = (0, 8, 16, 32, 64)
 
 
+def _eval_csr_cpu(
+    state: Any,
+    system: Any,
+    advance_history: bool,
+    quasistatic: bool,
+) -> tuple[Any, Any, Any]:
+    """Evaluate CSR rows in L2/L3-friendly lane blocks via ``fori_loop`` on CPU.
+
+    Looping over ``0 .. max_deg`` in small lane blocks (2–4 lanes) avoids
+    materializing ``(N, max_deg, dim)`` intermediates, removes the 15-branch
+    degree switch and two-tier dispatch reductions, and stays cache-resident at
+    large ``N``.
+    """
+    col = system.collider
+    n, capacity = state.N, col.neighbor_list.size
+    h_cur = col.history
+    if n == 0 or capacity == 0:
+        return jnp.zeros_like(state.force), jnp.zeros_like(state.torque), h_cur
+
+    pos = state.pos
+    starts = col.row_offsets[:-1]
+    ends = col.row_offsets[1:]
+    iota = jax.lax.iota(dtype=int, size=n)
+    has_torque = system.force_model.has_pair_torque
+    has_history = h_cur.size > 0
+    write_history = has_history and advance_history
+    chunk_size = 16_384 if write_history else 65_536
+    block_w = 4 if min(n, chunk_size) <= 32_768 else 2
+    lanes = jax.lax.iota(dtype=int, size=block_w)
+    empty_hist = system.force_model.init_history((block_w,), state.dim)
+
+    def eval_chunk(h_buf: Any, rows: tuple[Any, Any, Any]) -> tuple[Any, Any]:
+        bi, bs, be = rows
+        m = int(bi.shape[0])
+        max_deg = _shared_max(jnp.max(be - bs, initial=0))
+        n_iters = (max_deg + block_w - 1) // block_w
+
+        def body(it: Any, carry: Any) -> Any:
+            base = it * block_w
+            if write_history:
+                f_acc, t_acc, h_state = carry
+                h_src = h_state
+            elif has_torque:
+                f_acc, t_acc = carry
+                h_src = h_cur
+            else:
+                f_acc = carry
+                h_src = h_cur
+
+            def eval_row(i: Any, s: Any, e: Any) -> Any:
+                slots = s + base + lanes
+                in_row = slots < e
+                safe = jnp.minimum(slots, capacity - 1)
+                nbr = col.neighbor_list[safe]
+                j = jnp.maximum(nbr, 0)
+                valid = in_row & (nbr >= 0)
+                h_in = h_src[safe] if has_history else empty_hist
+                f, t, h_new = jax.vmap(
+                    lambda b, h: system.force_model.force(
+                        i,
+                        b,
+                        pos,
+                        state,
+                        system,
+                        h,
+                        advance_history=advance_history,
+                        quasistatic=quasistatic,
+                    )
+                )(j, h_in)
+                f_masked = jnp.where(valid[:, None], f, 0.0)
+                ft = (
+                    f_masked
+                    if not has_torque
+                    else (f_masked, jnp.where(valid[:, None], t, 0.0))
+                )
+                if not write_history:
+                    return ft
+                h_mask = valid.reshape(valid.shape + (1,) * (h_new.ndim - 1))
+                h_out = jnp.where(h_mask, h_new, empty_hist)
+                w_slots = jnp.where(in_row, slots, capacity)
+                return ft, h_out, w_slots
+
+            raw = jax.vmap(eval_row)(bi, bs, be)
+            if write_history:
+                ft_raw, h_out, w_slots = raw
+                h_state = h_state.at[w_slots].set(
+                    h_out.astype(h_state.dtype), unique_indices=True, mode="drop"
+                )
+                if has_torque:
+                    return (
+                        f_acc + _vec_sum(ft_raw[0], 1),
+                        t_acc + _vec_sum(ft_raw[1], 1),
+                        h_state,
+                    )
+                return f_acc + _vec_sum(ft_raw, 1), t_acc, h_state
+            if has_torque:
+                return f_acc + _vec_sum(raw[0], 1), t_acc + _vec_sum(raw[1], 1)
+            return f_acc + _vec_sum(raw, 1)
+
+        z_f = jnp.zeros((m, state.force.shape[-1]), dtype=state.force.dtype)
+        z_t = jnp.zeros((m, state.torque.shape[-1]), dtype=state.torque.dtype)
+        if write_history:
+            f_out, t_out, h_buf = jax.lax.fori_loop(0, n_iters, body, (z_f, z_t, h_buf))
+            return h_buf, (f_out, t_out) if has_torque else f_out
+        init = (z_f, z_t) if has_torque else z_f
+        return h_buf, jax.lax.fori_loop(0, n_iters, body, init)
+
+    rows_all = (iota, starts, ends)
+    if n <= chunk_size:
+        h_out, out = eval_chunk(h_cur, rows_all)
+    else:
+        full = n // chunk_size * chunk_size
+        grouped = jax.tree.map(lambda x: x[:full].reshape(-1, chunk_size), rows_all)
+        if write_history:
+            h_out, out = jax.lax.scan(eval_chunk, h_cur, grouped)
+        else:
+            h_out = h_cur
+            out = jax.lax.map(lambda r: eval_chunk(h_cur, r)[1], grouped)
+        out = jax.tree.map(lambda x: x.reshape((full,) + x.shape[2:]), out)
+        if full < n:
+            h_out, tail = eval_chunk(
+                h_out, jax.tree.map(lambda x: x[full:], rows_all)
+            )
+            out = jax.tree.map(lambda a, b: jnp.concatenate((a, b), axis=0), out, tail)
+
+    force, torque = _finalize_csr_forces(state, system, out)
+    return force, torque, h_out if write_history else h_cur
+
+
 def _bucketed_csr_forces(
     state: Any,
     system: Any,
@@ -2346,65 +2475,80 @@ def _bucketed_csr_forces(
     advance_history: bool = False,
 ) -> tuple[Any, Any, Any]:
     """Single-kernel degree-bucketed (or two-tier) CSR reduction."""
-    col = system.collider
-    n = state.N
-    deg = col.row_offsets[1:] - col.row_offsets[:-1]
-    max_deg = _shared_max(jnp.max(deg, initial=0))
-    has_history = col.history.size > 0
-    # Pass history as the explicit switch operand (not captured in `system`) so
-    # XLA can alias the large history buffer in place across switch branches.
-    h_op = col.history
-    sys_eval = (
-        replace(
-            system,
-            collider=replace(col, history=jnp.empty((0,), dtype=col.history.dtype)),
-        )
-        if has_history
-        else system
-    )
-    buckets: tuple[int, ...]
-    if has_history:
-        # Stateful force laws (e.g. Cundall-Strack, combiners) have large jaxprs;
-        # coarse buckets cut compile time 3x while keeping runtime throughput.
-        buckets = _CSR_STATEFUL_BUCKETS
-        branch_idx = sum((max_deg > b).astype(int) for b in buckets)
-        use_two_tier = False
-    else:
-        buckets = _CSR_DEGREE_BUCKETS
-        branch_idx, use_two_tier = _csr_dispatch_index(n, deg, max_deg)
-    branches: tuple[Any, ...] = tuple(
-        partial(
-            lambda w, h: _eval_csr_width(
-                state, sys_eval, advance_history, quasistatic, w, history=h
-            ),
-            b,
-        )
-        for b in buckets
-    ) + (
-        lambda h: _eval_csr_large(
-            state, sys_eval, advance_history, quasistatic, history=h
-        ),
-    )
-    if use_two_tier:
-        cap_tail = max(n // 16, 64)
-        branches = branches + tuple(
-            partial(
-                lambda bw, tw, h: _eval_csr_two_tier(
-                    state,
-                    sys_eval,
-                    advance_history,
-                    quasistatic,
-                    bw,
-                    cap_tail,
-                    tw,
-                    history=h,
+    from ._pallas import has_manual_axes
+
+    def _default_bucketed(st: Any, sy: Any) -> tuple[Any, Any, Any]:
+        col = sy.collider
+        n = st.N
+        deg = col.row_offsets[1:] - col.row_offsets[:-1]
+        max_deg = _shared_max(jnp.max(deg, initial=0))
+        has_history = col.history.size > 0
+        # Pass history as the explicit switch operand (not captured in `system`) so
+        # XLA can alias the large history buffer in place across switch branches.
+        h_op = col.history
+        sys_eval = (
+            replace(
+                sy,
+                collider=replace(
+                    col, history=jnp.empty((0,), dtype=col.history.dtype)
                 ),
-                bw,
-                tw,
             )
-            for bw, tw in _CSR_TWO_TIER_SPECS
+            if has_history
+            else sy
         )
-    return jax.lax.switch(branch_idx, branches, h_op)
+        buckets: tuple[int, ...]
+        if has_history:
+            # Stateful force laws (e.g. Cundall-Strack, combiners) have large jaxprs;
+            # coarse buckets cut compile time 3x while keeping runtime throughput.
+            buckets = _CSR_STATEFUL_BUCKETS
+            branch_idx = sum((max_deg > b).astype(int) for b in buckets)
+            use_two_tier = False
+        else:
+            buckets = _CSR_DEGREE_BUCKETS
+            branch_idx, use_two_tier = _csr_dispatch_index(n, deg, max_deg)
+        branches: tuple[Any, ...] = tuple(
+            partial(
+                lambda w, h: _eval_csr_width(
+                    st, sys_eval, advance_history, quasistatic, w, history=h
+                ),
+                b,
+            )
+            for b in buckets
+        ) + (
+            lambda h: _eval_csr_large(
+                st, sys_eval, advance_history, quasistatic, history=h
+            ),
+        )
+        if use_two_tier:
+            cap_tail = max(n // 16, 64)
+            branches = branches + tuple(
+                partial(
+                    lambda bw, tw, h: _eval_csr_two_tier(
+                        st,
+                        sys_eval,
+                        advance_history,
+                        quasistatic,
+                        bw,
+                        cap_tail,
+                        tw,
+                        history=h,
+                    ),
+                    bw,
+                    tw,
+                )
+                for bw, tw in _CSR_TWO_TIER_SPECS
+            )
+        return jax.lax.switch(branch_idx, branches, h_op)
+
+    if has_manual_axes(state, system):
+        return _default_bucketed(state, system)
+
+    return jax.lax.platform_dependent(
+        state,
+        system,
+        cpu=lambda st, sy: _eval_csr_cpu(st, sy, advance_history, quasistatic),
+        default=_default_bucketed,
+    )
 
 
 @partial(jax.custom_jvp, nondiff_argnums=(2,))
