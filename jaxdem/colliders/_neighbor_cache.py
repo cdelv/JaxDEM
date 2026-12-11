@@ -1194,6 +1194,9 @@ def _dense_sorted_search_pairs(
             """On-the-fly stencil cell loop on CPU (avoids binary search and width cap)."""
             max_cc = _shared_max(jnp.max(cell_counts, initial=0))
             m_cells = int(offsets_mask.shape[0])
+            block_m = 3 if (m_cells % 3 == 0) else 1
+            block_w = 4
+            n_kit = (max_cc + block_w - 1) // block_w
             simple_spheres = bool(state.only_spheres) and bonds_s.shape[-1] == 0
             pr_s = (
                 None
@@ -1251,19 +1254,27 @@ def _dense_sorted_search_pairs(
                     ).astype(bool)
                 return sk, val
 
-            def count_cell(m: Any, cnt: Any) -> Any:
+            def count_one(m: Any, cnt: Any) -> Any:
                 s0, e0 = cell_bounds(m)
-                return jax.lax.fori_loop(
-                    0,
-                    max_cc,
-                    lambda kit, c: c + pair_valid(s0 + kit, e0)[1].astype(int),
-                    cnt,
-                )
+
+                def k_body(it: Any, c: Any) -> Any:
+                    base = it * block_w
+                    for lane in range(block_w):
+                        c = c + pair_valid(s0 + (base + lane), e0)[1].astype(int)
+                    return c
+
+                return jax.lax.fori_loop(0, n_kit, k_body, cnt)
+
+            def count_m(mi: Any, cnt: Any) -> Any:
+                base_m = mi * block_m
+                for dm in range(block_m):
+                    cnt = count_one(base_m + dm, cnt)
+                return cnt
 
             cnt_s = jax.lax.fori_loop(
                 0,
-                m_cells,
-                count_cell,
+                m_cells // block_m,
+                count_m,
                 jnp.zeros_like(cell_counts, shape=(n,), dtype=int),
             )
             counts = (
@@ -1279,21 +1290,32 @@ def _dense_sorted_search_pairs(
             base_all = offsets[perm]
             end_all = offsets[perm + 1]
 
-            def fill_cell(m: Any, carry: tuple[Any, Any]) -> tuple[Any, Any]:
+            def fill_one(m: Any, carry: tuple[Any, Any]) -> tuple[Any, Any]:
                 cur, nb = carry
                 s0, e0 = cell_bounds(m)
 
-                def k_body(kit: Any, kc: tuple[Any, Any]) -> tuple[Any, Any]:
+                def k_body(it: Any, kc: tuple[Any, Any]) -> tuple[Any, Any]:
                     cur_k, nb_k = kc
-                    sk, val = pair_valid(s0 + kit, e0)
-                    w = jnp.where(val & (cur_k < end_all), cur_k, capacity)
-                    nb_k = nb_k.at[w].set(perm[sk], unique_indices=True, mode="drop")
-                    return cur_k + val.astype(int), nb_k
+                    base = it * block_w
+                    for lane in range(block_w):
+                        sk, val = pair_valid(s0 + (base + lane), e0)
+                        w = jnp.where(val & (cur_k < end_all), cur_k, capacity)
+                        nb_k = nb_k.at[w].set(
+                            perm[sk], unique_indices=True, mode="drop"
+                        )
+                        cur_k = cur_k + val.astype(int)
+                    return cur_k, nb_k
 
-                return jax.lax.fori_loop(0, max_cc, k_body, (cur, nb))
+                return jax.lax.fori_loop(0, n_kit, k_body, (cur, nb))
+
+            def fill_m(mi: Any, carry: tuple[Any, Any]) -> tuple[Any, Any]:
+                base_m = mi * block_m
+                for dm in range(block_m):
+                    carry = fill_one(base_m + dm, carry)
+                return carry
 
             _, neighbors = jax.lax.fori_loop(
-                0, m_cells, fill_cell, (base_all, neighbors)
+                0, m_cells // block_m, fill_m, (base_all, neighbors)
             )
             return neighbors, offsets, overflow
 
