@@ -1523,8 +1523,8 @@ def _search_pairs_impl(
             if search_aabbs is not None
             else search_radii
         )
-        r_min = jnp.min(search_radii, initial=0.0)
-        r_max = jnp.max(eff_r, initial=0.0)
+        r_min = jnp.min(search_radii)
+        r_max = jnp.max(eff_r)
         eps_r = jnp.asarray(1e-6, dtype=search_radii.dtype)
         # Skip O(N log N) median sort completely on monodisperse / <=5:1 spheres.
         maybe_split = _shared_all(r_max > 5.0 * jnp.maximum(r_min, eps_r))
@@ -1876,9 +1876,17 @@ class _CacheCheck:
         return 2.0 * jnp.sqrt(jax.lax.stop_gradient(max_disp2))
 
     def needs_rebuild(self, domain: Any, col: Any) -> Any:
-        drift = domain.search_geometry_drift(col.metric_snapshot, col.old_pos)
-        return self.rebuild | (
-            self.geometry_changed & (self.travel_displacement(col) + drift > col.skin)
+        need_drift = self.geometry_changed & (~self.rebuild)
+        return self.rebuild | jax.lax.cond(
+            _shared_any(need_drift),
+            lambda _: need_drift
+            & (
+                self.travel_displacement(col)
+                + domain.search_geometry_drift(col.metric_snapshot, col.old_pos)
+                > col.skin
+            ),
+            lambda _: jnp.zeros_like(need_drift, dtype=bool),
+            None,
         )
 
 
