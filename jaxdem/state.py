@@ -11,7 +11,7 @@ from jax.typing import ArrayLike
 import contextlib
 import dataclasses
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast, final
@@ -128,7 +128,6 @@ def _hypersphere_volume(rad: jax.Array, dim: int) -> jax.Array:
 
 
 @final
-@jax.tree_util.register_dataclass
 @dataclass(slots=True)
 class State:
     r"""The complete simulation state for a system of N particles in 2D or 3D.
@@ -2947,6 +2946,45 @@ class State:
                 state2.q = updated_q
 
         return state2
+
+
+_STATE_META_FIELDS: tuple[str, ...] = ("only_spheres",)
+_STATE_DATA_FIELDS: tuple[str, ...] = tuple(
+    f.name for f in dataclasses.fields(State) if f.name not in _STATE_META_FIELDS
+)
+
+
+def _state_flatten_with_keys(
+    state: State,
+) -> tuple[tuple[tuple[jax.tree_util.GetAttrKey, Any], ...], tuple[Any, ...]]:
+    children = tuple(
+        (jax.tree_util.GetAttrKey(name), getattr(state, name))
+        for name in _STATE_DATA_FIELDS
+    )
+    aux = tuple(getattr(state, name) for name in _STATE_META_FIELDS)
+    return children, aux
+
+
+def _state_flatten(state: State) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    children = tuple(getattr(state, name) for name in _STATE_DATA_FIELDS)
+    aux = tuple(getattr(state, name) for name in _STATE_META_FIELDS)
+    return children, aux
+
+
+def _state_unflatten(aux: tuple[Any, ...], children: Iterable[Any]) -> State:
+    kwargs: dict[str, Any] = dict(zip(_STATE_DATA_FIELDS, children, strict=True))
+    kwargs.update(zip(_STATE_META_FIELDS, aux, strict=True))
+    # Preserve the already-consistent `_pos_p_rot` leaf across JAX pytree
+    # unflattens (jit/vmap/cond/switch/scan) without re-rotating `pos_p`.
+    # Direct construction, dataclasses.replace, and attribute assignment still
+    # refresh `_pos_p_rot`.
+    with _suspend_rotation_cache_refresh():
+        return State(**kwargs)
+
+
+jax.tree_util.register_pytree_with_keys(
+    State, _state_flatten_with_keys, _state_unflatten, flatten_func=_state_flatten
+)
 
 
 def _broadcast_param(
