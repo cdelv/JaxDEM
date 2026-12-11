@@ -1927,7 +1927,10 @@ class State:
         torque : ArrayLike or None, optional
             Initial torques.
         thickness : float, optional
-            Physical thickness/radius of the facet vertex spheres.
+            Physical thickness/radius of the facet vertex spheres. A rigid
+            facet is the solid at this distance from the segment or triangle:
+            its volume, center of mass and inertia are those of that solid.
+            With no thickness, the mass stays on the facet.
         mass : ArrayLike or None, optional
             Mass of the facets.
         mat_id : ArrayLike or None, optional
@@ -2030,9 +2033,24 @@ class State:
                     mass_scalar = jnp.squeeze(mass_scalar, axis=-1)
                 mass_scalar = jnp.broadcast_to(mass_scalar, ())
 
+            # The solid is the facet grown by its thickness: a flat closed mesh
+            # with one face on each side. With no thickness (or no area), the
+            # mass stays on the facet.
+            layer = _mesh_offset_moments(
+                vertices - com,
+                jnp.stack([jnp.arange(V), jnp.arange(V)[::-1]]),
+                rad_scalar.astype(vertices.dtype),
+            )
+            solid = (rad_scalar > 0.0) & (volume_scalar > 0.0)
+            size = jnp.where(solid, layer[0], 1.0)
+            shift = jnp.where(solid, layer[1] / size, 0.0)
+            spread = layer[2] / size - shift[:, None] * shift[None, :]
+
             if dim == 3:
                 midpoints = 0.5 * (vertices + jnp.roll(vertices, -1, axis=0)) - com
                 C = (mass_scalar / 3.0) * jnp.einsum("ki,kj->ij", midpoints, midpoints)
+                C = jnp.where(solid, mass_scalar * spread, C)
+                com = com + shift
                 trace_C = jnp.trace(C, axis1=-2, axis2=-1)[..., None, None]
                 I_tensor = trace_C * jnp.eye(3) - C
 
@@ -2050,6 +2068,9 @@ class State:
             else:
                 half_len = volume_scalar / 2.0
                 inertia_scalar = (1.0 / 12.0) * mass_scalar * volume_scalar**2
+                inertia_scalar = jnp.where(
+                    solid, mass_scalar * jnp.trace(spread), inertia_scalar
+                )
                 inertia = (inertia_scalar + mass_scalar * INERTIA_REGULARIZATION)[
                     ..., None
                 ]
@@ -2065,6 +2086,7 @@ class State:
                 v1 = jnp.stack([half_len, jnp.zeros_like(half_len)], axis=-1)
                 pos_p = jnp.stack([v0, v1], axis=-2)
 
+            volume_scalar = jnp.where(solid, layer[0], volume_scalar)
             volume_arr = jnp.broadcast_to(volume_scalar[..., None], (V,))
             mass_arr = jnp.broadcast_to(mass_scalar[..., None], (V,))
             inertia_arr = jnp.broadcast_to(inertia[..., None, :], (V, ang_dim))
@@ -2239,7 +2261,11 @@ class State:
         torque : ArrayLike or None, optional
             Initial torques.
         thickness : float, optional
-            Physical thickness/radius of the facet vertex spheres.
+            Physical thickness/radius of the facet vertex spheres. The contact
+            surface is at this distance from the mesh, so a filled rigid mesh
+            is the solid grown by ``thickness``: its volume, center of mass
+            and inertia are those of the grown solid (exact for a convex
+            mesh, to first order in ``thickness`` for a concave one).
         mass : ArrayLike or None, optional
             Total mass of a rigid mesh, or per-particle mass for duplicated
             face vertices when ``rigid=False``.
@@ -2253,8 +2279,9 @@ class State:
             If True, the mesh is rigid: all vertices share one clump ID, and the method
             computes the clump inertia and orientation. If False, the mesh is flexible.
         filled : bool, default True
-            If True, the mesh represents a filled solid polyhedron/polygon. If False, it represents
-            a hollow boundary shell.
+            If True, the mesh represents a filled solid polyhedron/polygon: a closed mesh
+            with consistently oriented faces. If False, it represents a hollow boundary
+            shell with its mass on the mesh, whatever the thickness.
         safety_factor : float, default 1.0
             Factor that scales `_rad` to enlarge the broad-phase detection box.
         """
@@ -2313,7 +2340,7 @@ class State:
             check_single(fixed, "fixed", ())
 
             com, I_val, vol_or_area = _compute_single_mesh_properties(
-                vertices, faces, dim, filled
+                vertices, faces, dim, filled, jnp.mean(jnp.asarray(thickness))
             )
 
             if mass is None:
@@ -3028,11 +3055,160 @@ def _broadcast_mesh_param(
     return jnp.broadcast_to(arr, target_shape_per_vertex)
 
 
+def _mesh_offset_moments(
+    points: jax.Array, faces: jax.Array, thickness: jax.Array
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Moments of the layer between a closed mesh and its offset surface.
+
+    Return the measure, the first moment and the second moment about the
+    origin of ``points`` for the points outside the mesh that are closer to
+    it than ``thickness``. Faces must point outward. The layer is a prism on
+    each face, a wedge of a cylinder on each edge and a sector of a sphere on
+    each corner (2D: a rectangle on each segment and a sector of a disc on
+    each corner). This is exact for a convex mesh. At a concave edge the
+    layer overlaps itself; that edge counts as a negative wedge, so the result
+    is then exact only to first order in ``thickness``.
+    """
+    dim = points.shape[-1]
+    t = thickness
+    # Same position, same index: faces that repeat a vertex (an STL triangle
+    # soup) still share their edges.
+    points, ids = jnp.unique(points, axis=0, return_inverse=True, size=points.shape[0])
+    ids = ids.reshape(-1)[faces]
+    corners = points[ids]
+
+    def outer(u: jax.Array, v: jax.Array) -> jax.Array:
+        return u[..., :, None] * v[..., None, :]
+
+    def sym(u: jax.Array, v: jax.Array) -> jax.Array:
+        return outer(u, v) + outer(v, u)
+
+    def mean_outer(simplex: jax.Array) -> jax.Array:
+        """Mean of r r^T over a segment or a triangle."""
+        k = simplex.shape[-2]
+        total = jnp.sum(simplex, axis=-2)
+        vertex_sum = jnp.einsum("...ki,...kj->...ij", simplex, simplex)
+        return (vertex_sum + outer(total, total)) / (k * (k + 1))
+
+    # A prism (2D: a rectangle) of height t on each face.
+    if dim == 3:
+        normal, size = linalg.unit_and_norm(
+            linalg.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        )
+        size = 0.5 * size
+    else:
+        along, size = linalg.unit_and_norm(corners[:, 1] - corners[:, 0])
+        normal = jnp.stack([along[:, 1], -along[:, 0]], axis=-1)
+    center = jnp.mean(corners, axis=1)
+    measure = t * jnp.sum(size)
+    first = jnp.sum(size[:, None] * (t * center + t**2 / 2 * normal), axis=0)
+    second = jnp.sum(
+        size[:, None, None]
+        * (
+            t * mean_outer(corners)
+            + t**2 / 2 * sym(center, normal)
+            + t**3 / 3 * outer(normal, normal)
+        ),
+        axis=0,
+    )
+
+    # A wedge of a cylinder on each edge (2D: a sector of a disc on each
+    # corner). The normal turns by ``angle`` from this face to the next one.
+    if dim == 3:
+        tail, head = ids.ravel(), jnp.roll(ids, -1, axis=1).ravel()  # half-edges
+        low, high = jnp.minimum(tail, head), jnp.maximum(tail, head)
+        # The sort puts the two half-edges of each edge next to each other.
+        order = jnp.lexsort((high, low))
+        index = jnp.arange(order.size)
+        twin = (
+            jnp.zeros_like(order)
+            .at[order]
+            .set(order[jnp.minimum(index ^ 1, order.size - 1)])
+        )
+        found = (low[twin] == low) & (high[twin] == high) & (twin != index)
+        ends = jnp.stack([points[tail], points[head]], axis=1)
+        along, weight = linalg.unit_and_norm(ends[:, 1] - ends[:, 0])
+        weight = 0.5 * weight  # Each edge has two half-edges.
+        own, other = jnp.repeat(normal, 3, axis=0), normal[twin // 3]
+        side = linalg.cross(along, own)
+    else:
+        tail, head = ids[:, 0], ids[:, 1]
+        order = jnp.argsort(tail)
+        after = order[jnp.minimum(jnp.searchsorted(tail[order], head), order.size - 1)]
+        found = tail[after] == head
+        ends = points[head][:, None, :]
+        weight = jnp.ones_like(size)
+        own, other, side = normal, normal[after], along
+    angle = jnp.where(
+        found, jnp.arctan2(linalg.dot(other, side), linalg.dot(other, own)), 0.0
+    )
+    # A lone facet has a face on each side: the normal turns by pi around its
+    # rim. Rounding must not make that -pi.
+    angle = jnp.where(angle < 1e-6 - jnp.pi, jnp.pi, angle)
+    sin, cos = jnp.sin(angle), jnp.cos(angle)
+    # Integrals of n and of n n^T over the arc of the normal.
+    arc = sin[:, None] * own + (1.0 - cos)[:, None] * side
+    arc_outer = 0.5 * (
+        (angle + sin * cos)[:, None, None] * outer(own, own)
+        + (angle - sin * cos)[:, None, None] * outer(side, side)
+        + (sin**2)[:, None, None] * sym(own, side)
+    )
+    middle = jnp.mean(ends, axis=1)
+    measure += t**2 / 2 * jnp.sum(weight * angle)
+    first += jnp.sum(
+        weight[:, None] * (t**2 / 2 * angle[:, None] * middle + t**3 / 3 * arc),
+        axis=0,
+    )
+    second += jnp.sum(
+        weight[:, None, None]
+        * (
+            t**2 / 2 * angle[:, None, None] * mean_outer(ends)
+            + t**3 / 3 * sym(middle, arc)
+            + t**4 / 4 * arc_outer
+        ),
+        axis=0,
+    )
+
+    # A sector of a sphere on each corner. Its solid angle is 2 pi minus the
+    # angles of the faces at the corner.
+    if dim == 3:
+        spoke = linalg.unit(jnp.roll(corners, -1, axis=1) - corners)
+        back = linalg.unit(jnp.roll(corners, 1, axis=1) - corners)
+        face_angle = jnp.arccos(jnp.clip(linalg.dot(spoke, back), -1.0, 1.0))
+        zero = jnp.zeros(points.shape[0], dtype=points.dtype)
+        solid = 2.0 * jnp.pi * zero.at[ids.ravel()].set(1.0) - zero.at[ids.ravel()].add(
+            face_angle.ravel()
+        )
+        # Each half-edge gives a part of the integral of n over the sector at
+        # its tail.
+        pull = -0.5 * angle[:, None] * along
+        measure += t**3 / 3 * jnp.sum(solid)
+        first += t**3 / 3 * jnp.sum(solid[:, None] * points, axis=0)
+        first += t**4 / 4 * jnp.sum(pull, axis=0)
+        second += jnp.sum(
+            solid[:, None, None]
+            * (t**3 / 3 * outer(points, points) + t**5 / 15 * jnp.eye(3)),
+            axis=0,
+        )
+        second += jnp.sum(
+            t**4 / 4 * sym(ends[:, 0], pull) - t**5 / 30 * sym(arc, along), axis=0
+        )
+    return measure, first, second
+
+
 @jax.jit(static_argnames=["dim", "filled"])
 def _compute_single_mesh_properties(
-    vertices: jax.Array, faces: jax.Array, dim: int, filled: bool
+    vertices: jax.Array,
+    faces: jax.Array,
+    dim: int,
+    filled: bool,
+    thickness: jax.Array | float = 0.0,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Integrate mesh mass moments in local coordinates to avoid cancellation."""
+    """Integrate mesh mass moments in local coordinates to avoid cancellation.
+
+    A filled mesh is the solid grown by ``thickness``: the moments include the
+    layer between the mesh and its contact surface.
+    """
     origin = vertices[0] if vertices.shape[0] else jnp.zeros(dim, dtype=vertices.dtype)
     local = vertices - origin
     A, B = local[faces[:, 0]], local[faces[:, 1]]
@@ -3062,9 +3238,22 @@ def _compute_single_mesh_properties(
     numerator = numerator + vertex_sum[:, :, None] * vertex_sum[:, None, :]
     second_moment = (measure[:, None, None] / moment_denominator) * numerator
     total_measure = jnp.sum(measure)
-    safe_measure = jnp.where(total_measure == 0.0, 1.0, total_measure)
-    com = jnp.sum(measure[:, None] * centroid, axis=0) / safe_measure
+    first_moment = jnp.sum(measure[:, None] * centroid, axis=0)
     total_covariance = jnp.sum(second_moment, axis=0)
+    if filled:
+        # Inward faces give negative moments: keep that sign for the layer.
+        inward = total_measure < 0.0
+        sign = jnp.where(inward, -1.0, 1.0)
+        layer = _mesh_offset_moments(
+            local,
+            jnp.where(inward, faces[:, ::-1], faces),
+            jnp.asarray(thickness, dtype=local.dtype),
+        )
+        total_measure = total_measure + sign * layer[0]
+        first_moment = first_moment + sign * layer[1]
+        total_covariance = total_covariance + sign * layer[2]
+    safe_measure = jnp.where(total_measure == 0.0, 1.0, total_measure)
+    com = first_moment / safe_measure
     cov_com = total_covariance - total_measure * (com[:, None] * com[None, :])
     inertia = (
         jnp.trace(cov_com) * jnp.eye(3) - cov_com if dim == 3 else jnp.trace(cov_com)
