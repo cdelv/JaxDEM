@@ -31,6 +31,7 @@ from ._partition import (
     _dense_stencil_prefix_batch,
     _effective_cell_size,
     _get_spatial_partition_grid,
+    _grid_hash,
     _loose_cell_aabbs,
     _neighbor_hashes_from_coords,
     _prepare_dense_grid,
@@ -1189,6 +1190,128 @@ def _dense_sorted_search_pairs(
                 None,
             )
 
+        def run_cpu_cell_loop() -> tuple[Any, ...]:
+            """On-the-fly stencil cell loop on CPU (avoids binary search and width cap)."""
+            max_cc = _shared_max(jnp.max(cell_counts, initial=0))
+            m_cells = int(offsets_mask.shape[0])
+            simple_spheres = bool(state.only_spheres) and bonds_s.shape[-1] == 0
+            pr_s = (
+                None
+                if search_radii_s is None
+                else jnp.concatenate((pos_s, search_radii_s[:, None]), axis=-1)
+            )
+            sr_skin = None if search_radii_s is None else search_radii_s + skin
+
+            def cell_bounds(m: Any) -> tuple[Any, Any]:
+                raw = coords_s + offsets_mask[m][None, :]
+                if periodic:
+                    wrapped = jnp.where(
+                        raw < 0,
+                        raw + dims_i,
+                        jnp.where(raw >= dims_i, raw - dims_i, raw),
+                    )
+                    h = _grid_hash(wrapped, strides_i)
+                    return cell_offsets[h], cell_offsets[h + 1]
+                in_b = jnp.all((raw >= 0) & (raw < dims_i), axis=-1)
+                safe_raw = jnp.where(in_b[:, None], raw, 0)
+                h = _grid_hash(safe_raw, strides_i)
+                return (
+                    jnp.where(in_b, cell_offsets[h], 0),
+                    jnp.where(in_b, cell_offsets[h + 1], 0),
+                )
+
+            def pair_valid(k: Any, e0: Any) -> tuple[Any, Any]:
+                sk = jnp.minimum(k, n - 1)
+                if pr_s is not None and sr_skin is not None:
+                    pr_k = pr_s[sk]
+                    dr = system.domain.displacement(pos_s, pr_k[:, :-1], system)
+                    dist_sq = norm2(dr)
+                    reach = sr_skin + pr_k[:, -1]
+                    val = (k < e0) & (dist_sq <= cutoff_sq) & (dist_sq <= reach * reach)
+                else:
+                    dr = system.domain.displacement(pos_s, pos_s[sk], system)
+                    dist_sq = norm2(dr)
+                    val = (k < e0) & (dist_sq <= cutoff_sq)
+                if aabb_c_s is not None and aabb_h_s is not None:
+                    dr_ab = system.domain.displacement(aabb_c_s, aabb_c_s[sk], system)
+                    val = (
+                        val
+                        & (aabb_h_s[:, 0] >= 0.0)
+                        & (aabb_h_s[sk, 0] >= 0.0)
+                        & jnp.all(
+                            jnp.abs(dr_ab) <= aabb_h_s + aabb_h_s[sk] + skin,
+                            axis=-1,
+                        )
+                    )
+                if simple_spheres:
+                    val = val & (sk != iota)
+                else:
+                    val = val & valid_interaction_mask(
+                        clumps_s[sk], clumps_s, bonds_s[sk], perm, interact_same
+                    ).astype(bool)
+                return sk, val
+
+            def count_cell(m: Any, cnt: Any) -> Any:
+                s0, e0 = cell_bounds(m)
+                return jax.lax.fori_loop(
+                    0,
+                    max_cc,
+                    lambda kit, c: c + pair_valid(s0 + kit, e0)[1].astype(int),
+                    cnt,
+                )
+
+            cnt_s = jax.lax.fori_loop(
+                0,
+                m_cells,
+                count_cell,
+                jnp.zeros_like(cell_counts, shape=(n,), dtype=int),
+            )
+            counts = (
+                jnp.empty_like(cnt_s).at[perm].set(cnt_s, unique_indices=True)
+            )
+            if capacity is None:
+                return counts, hash_overflow
+            offsets, pair_overflow = _capacity_offsets(counts, capacity)
+            overflow = hash_overflow | pair_overflow
+            neighbors = jnp.full_like(counts, -1, shape=(capacity,), dtype=int)
+            if capacity == 0:
+                return neighbors, offsets, overflow
+            base_all = offsets[perm]
+            end_all = offsets[perm + 1]
+
+            def fill_cell(m: Any, carry: tuple[Any, Any]) -> tuple[Any, Any]:
+                cur, nb = carry
+                s0, e0 = cell_bounds(m)
+
+                def k_body(kit: Any, kc: tuple[Any, Any]) -> tuple[Any, Any]:
+                    cur_k, nb_k = kc
+                    sk, val = pair_valid(s0 + kit, e0)
+                    w = jnp.where(val & (cur_k < end_all), cur_k, capacity)
+                    nb_k = nb_k.at[w].set(perm[sk], unique_indices=True, mode="drop")
+                    return cur_k + val.astype(int), nb_k
+
+                return jax.lax.fori_loop(0, max_cc, k_body, (cur, nb))
+
+            _, neighbors = jax.lax.fori_loop(
+                0, m_cells, fill_cell, (base_all, neighbors)
+            )
+            return neighbors, offsets, overflow
+
+        def run_pure_fallback() -> tuple[Any, ...]:
+            from ._pallas import has_manual_axes
+
+            if (
+                not has_shear
+                and not do_prune
+                and not has_tail
+                and tile_capacity is None
+                and not has_manual_axes(state, system)
+            ):
+                return jax.lax.platform_dependent(
+                    cpu=run_cpu_cell_loop, default=run_pure_dense_build
+                )
+            return run_pure_dense_build()
+
         if shear_r >= 1 and (not has_shear or use_compact_shear):
             from ._pallas import try_pallas_build_pairs
 
@@ -1215,7 +1338,7 @@ def _dense_sorted_search_pairs(
                 cell_center=cell_center,
                 cell_half=cell_half,
                 tile_capacity=tile_capacity,
-                pure_fallback=run_pure_dense_build,
+                pure_fallback=run_pure_fallback,
                 n_small=n_small,
                 aabb_center_s=aabb_c_s,
                 aabb_half_s=aabb_h_s,
@@ -1223,7 +1346,7 @@ def _dense_sorted_search_pairs(
             if pallas_res is not None:
                 return pallas_res
 
-        return run_pure_dense_build()
+        return run_pure_fallback()
 
     return jax.lax.cond(
         use_dense,
