@@ -2414,7 +2414,9 @@ def rebuild_and_forces(
     """Check rebuild and evaluate stateless CSR forces in a single host-synced switch.
 
     Eliminates the back-to-back ``cond`` + ``switch`` GPU-to-CPU sync pair on
-    the common no-rebuild path (~90-99% of simulation steps).
+    the common no-rebuild path (~90-99% of simulation steps). On CPU, host syncs
+    are free so the zero-copy ``check_and_rebuild`` + ``_bucketed_csr_forces``
+    path avoids copying ``neighbor_list`` out of ``lax.switch`` every step.
     """
     from ._pallas import can_use_pallas_csr_forces, pallas_csr_forces
 
@@ -2436,65 +2438,78 @@ def rebuild_and_forces(
         sys_new = _flag_skin_violation(state, system, state.pos)
         force, torque, _ = _bucketed_csr_forces(state, sys_new, quasistatic)
         return sys_new, force, torque
-    col, pos = system.collider, state.pos
-    n = state.N
-    chk = _inspect_cache(state, system, pos, horizon=col._check_horizon)
-    needs_check = _shared_any(chk.rebuild | chk.geometry_changed)
 
-    deg = col.row_offsets[1:] - col.row_offsets[:-1]
-    max_deg = _shared_max(jnp.max(deg, initial=0))
-    bucket_idx, use_two_tier = _csr_dispatch_index(n, deg, max_deg)
-    dispatch_idx = jnp.where(needs_check, 0, bucket_idx + 1)
+    def _cpu_path(st: Any, sy: Any) -> tuple[Any, Any, Any]:
+        sys_new = check_and_rebuild(st, sy, pos=st.pos)
+        force, torque, _ = _bucketed_csr_forces(st, sys_new, quasistatic)
+        return sys_new, force, torque
 
-    def do_rebuild_and_eval(_: Any) -> tuple[Any, Any, Any]:
-        sys_new = check_and_rebuild(state, system)
-        col_new = sys_new.collider
-        max_d = _shared_max(
-            jnp.max(col_new.row_offsets[1:] - col_new.row_offsets[:-1], initial=0)
-        )
-        coarse = (0, 8, 16, 32, 64)
-        idx = sum((max_d > b).astype(int) for b in coarse)
-        f, t, _ = jax.lax.switch(
-            idx,
-            tuple(
-                partial(
-                    lambda w, _: _eval_csr_width(state, sys_new, False, quasistatic, w),
-                    b,
+    def _default_path(st: Any, sy: Any) -> tuple[Any, Any, Any]:
+        col, pos = sy.collider, st.pos
+        n = st.N
+        chk = _inspect_cache(st, sy, pos, horizon=col._check_horizon)
+        needs_check = _shared_any(chk.rebuild | chk.geometry_changed)
+
+        deg = col.row_offsets[1:] - col.row_offsets[:-1]
+        max_deg = _shared_max(jnp.max(deg, initial=0))
+        bucket_idx, use_two_tier = _csr_dispatch_index(n, deg, max_deg)
+        dispatch_idx = jnp.where(needs_check, 0, bucket_idx + 1)
+
+        def do_rebuild_and_eval(_: Any) -> tuple[Any, Any, Any]:
+            sys_new = check_and_rebuild(st, sy)
+            col_new = sys_new.collider
+            max_d = _shared_max(
+                jnp.max(col_new.row_offsets[1:] - col_new.row_offsets[:-1], initial=0)
+            )
+            coarse = (0, 8, 16, 32, 64)
+            idx = sum((max_d > b).astype(int) for b in coarse)
+            f, t, _ = jax.lax.switch(
+                idx,
+                tuple(
+                    partial(
+                        lambda w, _: _eval_csr_width(
+                            st, sys_new, False, quasistatic, w
+                        ),
+                        b,
+                    )
+                    for b in coarse
                 )
-                for b in coarse
+                + (lambda _: _eval_csr_large(st, sys_new, False, quasistatic),),
+                None,
             )
-            + (lambda _: _eval_csr_large(state, sys_new, False, quasistatic),),
-            None,
-        )
-        return col_new, f, t
+            return col_new, f, t
 
-    def do_width(w: int, _: Any) -> tuple[Any, Any, Any]:
-        f, t, _ = _eval_csr_width(state, system, False, quasistatic, w)
-        return col, f, t
-
-    def do_large(_: Any) -> tuple[Any, Any, Any]:
-        f, t, _ = _eval_csr_large(state, system, False, quasistatic)
-        return col, f, t
-
-    branches: tuple[Any, ...] = (
-        (do_rebuild_and_eval,)
-        + tuple(partial(do_width, b) for b in _CSR_DEGREE_BUCKETS)
-        + (do_large,)
-    )
-    if use_two_tier:
-        cap_tail = max(n // 16, 64)
-
-        def do_two_tier(bw: int, tw: int, _: Any) -> tuple[Any, Any, Any]:
-            f, t, _ = _eval_csr_two_tier(
-                state, system, False, quasistatic, bw, cap_tail, tw
-            )
+        def do_width(w: int, _: Any) -> tuple[Any, Any, Any]:
+            f, t, _ = _eval_csr_width(st, sy, False, quasistatic, w)
             return col, f, t
 
-        branches = branches + tuple(
-            partial(do_two_tier, bw, tw) for bw, tw in _CSR_TWO_TIER_SPECS
+        def do_large(_: Any) -> tuple[Any, Any, Any]:
+            f, t, _ = _eval_csr_large(st, sy, False, quasistatic)
+            return col, f, t
+
+        branches: tuple[Any, ...] = (
+            (do_rebuild_and_eval,)
+            + tuple(partial(do_width, b) for b in _CSR_DEGREE_BUCKETS)
+            + (do_large,)
         )
-    new_col, force, torque = jax.lax.switch(dispatch_idx, branches, None)
-    return replace(system, collider=new_col), force, torque
+        if use_two_tier:
+            cap_tail = max(n // 16, 64)
+
+            def do_two_tier(bw: int, tw: int, _: Any) -> tuple[Any, Any, Any]:
+                f, t, _ = _eval_csr_two_tier(
+                    st, sy, False, quasistatic, bw, cap_tail, tw
+                )
+                return col, f, t
+
+            branches = branches + tuple(
+                partial(do_two_tier, bw, tw) for bw, tw in _CSR_TWO_TIER_SPECS
+            )
+        new_col, force, torque = jax.lax.switch(dispatch_idx, branches, None)
+        return replace(sy, collider=new_col), force, torque
+
+    return jax.lax.platform_dependent(
+        state, system, cpu=_cpu_path, default=_default_path
+    )
 
 
 @rebuild_and_forces.defjvp
