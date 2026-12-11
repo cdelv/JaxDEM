@@ -2346,10 +2346,10 @@ def _eval_csr_cpu(
 ) -> tuple[Any, Any, Any]:
     """Evaluate CSR rows in L2/L3-friendly lane blocks via ``fori_loop`` on CPU.
 
-    Looping over ``0 .. max_deg`` in small lane blocks (2–4 lanes) avoids
+    Looping over ``0 .. max_deg`` in small unrolled lane blocks avoids
     materializing ``(N, max_deg, dim)`` intermediates, removes the 15-branch
-    degree switch and two-tier dispatch reductions, and stays cache-resident at
-    large ``N``.
+    degree switch and two-tier dispatch reductions, and enables AVX2 FMA
+    accumulation without spilling L2/L3 cache at large ``N``.
     """
     col = system.collider
     n, capacity = state.N, col.neighbor_list.size
@@ -2365,27 +2365,67 @@ def _eval_csr_cpu(
     has_history = h_cur.size > 0
     write_history = has_history and advance_history
     chunk_size = 16_384 if write_history else 65_536
-    block_w = 4 if min(n, chunk_size) <= 32_768 else 2
-    lanes = jax.lax.iota(dtype=int, size=block_w)
-    empty_hist = system.force_model.init_history((block_w,), state.dim)
+    block_w = 4
 
     def eval_chunk(h_buf: Any, rows: tuple[Any, Any, Any]) -> tuple[Any, Any]:
         bi, bs, be = rows
         m = int(bi.shape[0])
         max_deg = _shared_max(jnp.max(be - bs, initial=0))
         n_iters = (max_deg + block_w - 1) // block_w
+        z_f = jnp.zeros((m, state.force.shape[-1]), dtype=state.force.dtype)
+        z_t = jnp.zeros((m, state.torque.shape[-1]), dtype=state.torque.dtype)
 
-        def body(it: Any, carry: Any) -> Any:
-            base = it * block_w
-            if write_history:
-                f_acc, t_acc, h_state = carry
-                h_src = h_state
-            elif has_torque:
+        if not write_history:
+            empty_hist = system.force_model.init_history((m,), state.dim)
+
+            def eval_one(lane: Any) -> Any:
+                slots = bs + lane
+                in_row = slots < be
+                safe = jnp.minimum(slots, capacity - 1)
+                nbr = col.neighbor_list[safe]
+                valid = in_row & (nbr >= 0)
+                j = jnp.where(valid, nbr, bi)
+                h_in = h_cur[safe] if has_history else empty_hist
+                f, t, _ = jax.vmap(
+                    lambda a, b, h: system.force_model.force(
+                        a,
+                        b,
+                        pos,
+                        state,
+                        system,
+                        h,
+                        advance_history=advance_history,
+                        quasistatic=quasistatic,
+                    )
+                )(bi, j, h_in)
+                vf = valid.astype(f.dtype)[:, None]
+                if not has_torque:
+                    return vf * f
+                return vf * f, vf * t
+
+            def body_stateless(it: Any, carry: Any) -> Any:
+                base = it * block_w
+                if not has_torque:
+                    f_acc = carry
+                    for lane in range(block_w):
+                        f_acc = f_acc + eval_one(base + lane)
+                    return f_acc
                 f_acc, t_acc = carry
-                h_src = h_cur
-            else:
-                f_acc = carry
-                h_src = h_cur
+                for lane in range(block_w):
+                    df, dt = eval_one(base + lane)
+                    f_acc = f_acc + df
+                    t_acc = t_acc + dt
+                return f_acc, t_acc
+
+            init = (z_f, z_t) if has_torque else z_f
+            return h_buf, jax.lax.fori_loop(0, n_iters, body_stateless, init)
+
+        lanes = jax.lax.iota(dtype=int, size=block_w)
+        empty_hist = system.force_model.init_history((block_w,), state.dim)
+
+        def body_stateful(it: Any, carry: Any) -> Any:
+            base = it * block_w
+            f_acc, t_acc, h_state = carry
 
             def eval_row(i: Any, s: Any, e: Any) -> Any:
                 slots = s + base + lanes
@@ -2394,7 +2434,6 @@ def _eval_csr_cpu(
                 nbr = col.neighbor_list[safe]
                 j = jnp.maximum(nbr, 0)
                 valid = in_row & (nbr >= 0)
-                h_in = h_src[safe] if has_history else empty_hist
                 f, t, h_new = jax.vmap(
                     lambda b, h: system.force_model.force(
                         i,
@@ -2406,44 +2445,34 @@ def _eval_csr_cpu(
                         advance_history=advance_history,
                         quasistatic=quasistatic,
                     )
-                )(j, h_in)
+                )(j, h_state[safe])
                 f_masked = jnp.where(valid[:, None], f, 0.0)
                 ft = (
                     f_masked
                     if not has_torque
                     else (f_masked, jnp.where(valid[:, None], t, 0.0))
                 )
-                if not write_history:
-                    return ft
                 h_mask = valid.reshape(valid.shape + (1,) * (h_new.ndim - 1))
                 h_out = jnp.where(h_mask, h_new, empty_hist)
                 w_slots = jnp.where(in_row, slots, capacity)
                 return ft, h_out, w_slots
 
-            raw = jax.vmap(eval_row)(bi, bs, be)
-            if write_history:
-                ft_raw, h_out, w_slots = raw
-                h_state = h_state.at[w_slots].set(
-                    h_out.astype(h_state.dtype), unique_indices=True, mode="drop"
-                )
-                if has_torque:
-                    return (
-                        f_acc + _vec_sum(ft_raw[0], 1),
-                        t_acc + _vec_sum(ft_raw[1], 1),
-                        h_state,
-                    )
-                return f_acc + _vec_sum(ft_raw, 1), t_acc, h_state
+            ft_raw, h_out, w_slots = jax.vmap(eval_row)(bi, bs, be)
+            h_state = h_state.at[w_slots].set(
+                h_out.astype(h_state.dtype), unique_indices=True, mode="drop"
+            )
             if has_torque:
-                return f_acc + _vec_sum(raw[0], 1), t_acc + _vec_sum(raw[1], 1)
-            return f_acc + _vec_sum(raw, 1)
+                return (
+                    f_acc + _vec_sum(ft_raw[0], 1),
+                    t_acc + _vec_sum(ft_raw[1], 1),
+                    h_state,
+                )
+            return f_acc + _vec_sum(ft_raw, 1), t_acc, h_state
 
-        z_f = jnp.zeros((m, state.force.shape[-1]), dtype=state.force.dtype)
-        z_t = jnp.zeros((m, state.torque.shape[-1]), dtype=state.torque.dtype)
-        if write_history:
-            f_out, t_out, h_buf = jax.lax.fori_loop(0, n_iters, body, (z_f, z_t, h_buf))
-            return h_buf, (f_out, t_out) if has_torque else f_out
-        init = (z_f, z_t) if has_torque else z_f
-        return h_buf, jax.lax.fori_loop(0, n_iters, body, init)
+        f_out, t_out, h_buf = jax.lax.fori_loop(
+            0, n_iters, body_stateful, (z_f, z_t, h_buf)
+        )
+        return h_buf, (f_out, t_out) if has_torque else f_out
 
     rows_all = (iota, starts, ends)
     if n <= chunk_size:
