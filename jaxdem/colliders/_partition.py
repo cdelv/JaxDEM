@@ -294,20 +294,6 @@ PAIR_TRAVERSAL_BATCH_SIZE = 16_384
 PAIR_UNROLL = 4
 
 
-def _grid_hash(coords: jax.Array, strides: jax.Array) -> jax.Array:
-    """Linearize integer cell coordinates without dispatching to BLAS ``dot``."""
-    d = coords.shape[-1]
-    if d == 3:
-        return (
-            coords[..., 0] * strides[0]
-            + coords[..., 1] * strides[1]
-            + coords[..., 2] * strides[2]
-        )
-    if d == 2:
-        return coords[..., 0] * strides[0] + coords[..., 1] * strides[1]
-    return jnp.dot(coords, strides)
-
-
 def _cpu_stencil_loop(
     coords_s: jax.Array,
     offsets_mask: jax.Array,
@@ -333,11 +319,11 @@ def _cpu_stencil_loop(
             wrapped = jnp.where(
                 raw < 0, raw + dims_i, jnp.where(raw >= dims_i, raw - dims_i, raw)
             )
-            h = _grid_hash(wrapped, strides_i)
+            h = linalg.dot(wrapped, strides_i)
             s0, e0 = cell_offsets[h], cell_offsets[h + 1]
         else:
             in_b = jnp.all((raw >= 0) & (raw < dims_i), axis=-1)
-            h = _grid_hash(jnp.where(in_b[:, None], raw, 0), strides_i)
+            h = linalg.dot(jnp.where(in_b[:, None], raw, 0), strides_i)
             s0 = jnp.where(in_b, cell_offsets[h], 0)
             e0 = jnp.where(in_b, cell_offsets[h + 1], 0)
 
@@ -391,7 +377,7 @@ def _get_spatial_partition_grid(
             hash_dtype
         )
 
-    raw_hash = _grid_hash(p_cell_coords, grid_strides)
+    raw_hash = linalg.dot(p_cell_coords, grid_strides)
     if tail_mask is not None and tail_sentinel is not None:
         sentinel = jnp.asarray(tail_sentinel, dtype=hash_dtype)
         hash_overflow = hash_overflow | jnp.any((~tail_mask) & (raw_hash >= sentinel))
@@ -450,7 +436,7 @@ def _neighbor_hashes_from_coords(
             -quotient.astype(offsets.dtype) - negative_borrow.astype(offsets.dtype),
         )
         coords = domain.neighbor_cells(coords, image, grid_dims, cell_size)
-        return _grid_hash(coords.astype(hash_dtype), grid_strides)
+        return linalg.dot(coords.astype(hash_dtype), grid_strides)
 
     positive_oob = offset_magnitude >= grid_dims - base_coords
     negative_oob = offset_magnitude > base_coords
@@ -458,7 +444,7 @@ def _neighbor_hashes_from_coords(
     neighbor_cell_coords = jnp.where(
         nonnegative, base_coords + offset_magnitude, base_coords - offset_magnitude
     )
-    neighbor_cell_hashes = _grid_hash(neighbor_cell_coords, grid_strides)
+    neighbor_cell_hashes = linalg.dot(neighbor_cell_coords, grid_strides)
     return jnp.where(out_of_bounds, hash_sentinel, neighbor_cell_hashes)
 
 
@@ -1096,13 +1082,13 @@ def _dense_stencil_prefix_batch(
                 raw + dims_i,
                 jnp.where(raw >= dims_i, raw - dims_i, raw),
             )
-            h = _grid_hash(wrapped, strides_i)
+            h = linalg.dot(wrapped, strides_i)
             starts_m = cell_offsets[h]
             ends_m = cell_offsets[h + 1]
         else:
             in_bounds = jnp.all((raw >= 0) & (raw < dims_i), axis=-1)
             safe_raw = jnp.where(in_bounds[:, :, None], raw, 0)
-            h = _grid_hash(safe_raw, strides_i)
+            h = linalg.dot(safe_raw, strides_i)
             starts_m = jnp.where(in_bounds, cell_offsets[h], 0)
             ends_m = jnp.where(in_bounds, cell_offsets[h + 1], 0)
     if do_prune:
@@ -1183,12 +1169,12 @@ def _dense_grid_stats(
                     raw + dims_i,
                     jnp.where(raw >= dims_i, raw - dims_i, raw),
                 )
-                lens_c = cell_counts[_grid_hash(wrapped, strides_i)]
+                lens_c = cell_counts[linalg.dot(wrapped, strides_i)]
             else:
                 in_bounds = jnp.all((raw >= 0) & (raw < dims_i), axis=-1)
                 safe_raw = jnp.where(in_bounds[:, :, None], raw, 0)
                 lens_c = jnp.where(
-                    in_bounds, cell_counts[_grid_hash(safe_raw, strides_i)], 0
+                    in_bounds, cell_counts[linalg.dot(safe_raw, strides_i)], 0
                 )
             tot_c = jnp.sum(lens_c, axis=1)
         else:
