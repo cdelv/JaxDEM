@@ -1659,6 +1659,89 @@ def remap_history(
     return jnp.where(found, old[order[idx]], initialized)
 
 
+@jax.custom_jvp
+def _remap_csr_history_cpu(
+    old_history: Any,
+    initialized: Any,
+    old_offsets: Any,
+    old_dst: Any,
+    new_offsets: Any,
+    new_dst: Any,
+) -> Any:
+    """Remap CSR pair history by scanning each particle's old row on CPU."""
+    if old_dst.size == 0 or old_history.size == 0 or new_dst.size == 0:
+        return initialized
+    n = int(old_offsets.shape[0]) - 1
+    if n == 0:
+        return initialized
+    old_cap = old_dst.size
+    new_cap = new_dst.size
+    os, oe = old_offsets[:-1], old_offsets[1:]
+    ns, ne = new_offsets[:-1], new_offsets[1:]
+    max_old = _shared_max(jnp.max(oe - os, initial=0))
+    max_new = _shared_max(jnp.max(ne - ns, initial=0))
+    use_local = _shared_all(jnp.maximum(max_old, max_new) <= 128)
+    hist_extra = (1,) * (initialized.ndim - 1)
+
+    def _scan_rows(_: Any) -> Any:
+        def new_lane_body(l_new: Any, h_out: Any) -> Any:
+            slots_new = ns + l_new
+            in_new = slots_new < ne
+            safe_new = jnp.minimum(slots_new, new_cap - 1)
+            dst_new = new_dst[safe_new]
+            valid_new = in_new & (dst_new >= 0)
+
+            def old_lane_body(l_old: Any, h_val: Any) -> Any:
+                slots_old = os + l_old
+                in_old = slots_old < oe
+                safe_old = jnp.minimum(slots_old, old_cap - 1)
+                hit = valid_new & in_old & (old_dst[safe_old] == dst_new)
+                return jnp.where(
+                    hit.reshape((n,) + hist_extra), old_history[safe_old], h_val
+                )
+
+            matched = jax.lax.fori_loop(
+                0, max_old, old_lane_body, initialized[safe_new]
+            )
+            w = jnp.where(valid_new, slots_new, new_cap)
+            return h_out.at[w].set(matched, unique_indices=True, mode="drop")
+
+        return jax.lax.fori_loop(0, max_new, new_lane_body, initialized)
+
+    def _fallback(_: Any) -> Any:
+        old_src = pair_sources(
+            type("_C", (), {"neighbor_list": old_dst, "row_offsets": old_offsets})()
+        )
+        new_src = pair_sources(
+            type("_C", (), {"neighbor_list": new_dst, "row_offsets": new_offsets})()
+        )
+        return remap_history(
+            old_history, old_src, old_dst, new_src, new_dst, initialized
+        )
+
+    return jax.lax.cond(use_local, _scan_rows, _fallback, None)
+
+
+@_remap_csr_history_cpu.defjvp
+def _remap_csr_history_cpu_jvp(primals: Any, tangents: Any) -> Any:
+    p_oh, p_init, p_ooff, p_odst, p_noff, p_ndst = primals
+    t_oh, t_init, *_ = tangents
+
+    def _pure(oh: Any, init: Any) -> Any:
+        old_src = pair_sources(
+            type("_C", (), {"neighbor_list": p_odst, "row_offsets": p_ooff})()
+        )
+        new_src = pair_sources(
+            type("_C", (), {"neighbor_list": p_ndst, "row_offsets": p_noff})()
+        )
+        return remap_history(oh, old_src, p_odst, new_src, p_ndst, init)
+
+    return (
+        _remap_csr_history_cpu(*primals),
+        jax.jvp(_pure, (p_oh, p_init), (t_oh, t_init))[1],
+    )
+
+
 def _valid_pairs(neighbors: Any) -> tuple[Any, Any]:
     # The cache build already drops same-clump and bond-excluded pairs; editing
     # clump_id, bond_id, or interact_same_bond_id requires explicit invalidation.
@@ -1733,6 +1816,33 @@ def _build_one_cache(
             initialized = initialized + jnp.zeros_like(
                 source, shape=col.history.shape, dtype=col.history.dtype
             )
+    def _remap_fallback() -> Any:
+        from ._pallas import has_manual_axes
+
+        def _remap_sort() -> Any:
+            return remap_history(
+                col.history,
+                pair_sources(col),
+                col.neighbor_list,
+                pair_sources(replace(col, neighbor_list=nl, row_offsets=offsets)),
+                nl,
+                initialized,
+            )
+
+        if has_manual_axes(state, system):
+            return _remap_sort()
+        return jax.lax.platform_dependent(
+            cpu=lambda: _remap_csr_history_cpu(
+                col.history,
+                initialized,
+                col.row_offsets,
+                col.neighbor_list,
+                offsets,
+                nl,
+            ),
+            default=_remap_sort,
+        )
+
     history = jax.lax.cond(
         col.n_build_times == 0,
         lambda _: initialized,
@@ -1743,14 +1853,7 @@ def _build_one_cache(
             offsets,
             nl,
             initialized,
-            lambda: remap_history(
-                col.history,
-                pair_sources(col),
-                col.neighbor_list,
-                pair_sources(replace(col, neighbor_list=nl, row_offsets=offsets)),
-                nl,
-                initialized,
-            ),
+            _remap_fallback,
         ),
         None,
     )
