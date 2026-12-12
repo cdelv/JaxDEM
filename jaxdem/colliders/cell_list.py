@@ -1055,6 +1055,13 @@ class _CellListBase(Collider):
     def stateful(self) -> bool:
         return True
 
+    @property
+    def metadata(self) -> dict[str, Any]:
+        """Keep the stencil: ``Create`` would size it again from the radii."""
+        metadata = super(_CellListBase, self).metadata
+        metadata["search_range"] = int(jnp.max(jnp.abs(self.neighbor_mask)))
+        return metadata
+
     @classmethod
     def _build(
         cls,

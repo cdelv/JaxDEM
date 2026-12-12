@@ -24,6 +24,8 @@ def make_model(name, space, obs_dim=2, action_dim=2):
         kwargs.update(architecture=[4])
     elif name == "LSTMActorCritic":
         kwargs.update(hidden_features=4, lstm_features=4, remat=True)
+    elif name == "CommGNNActorCritic":
+        kwargs.update(hidden_features=4, comm_features=4, num_layers=2)
     else:
         kwargs.update(hidden_features=3, gru_features=4, num_layers=2)
     if space == "discrete":

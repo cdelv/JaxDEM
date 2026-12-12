@@ -23,6 +23,7 @@ ARCHITECTURES = [
     "SharedActorCritic",
     "LSTMActorCritic",
     "MinGRUActorCritic",
+    "CommGNNActorCritic",
 ]
 ACTION_SPACES = ["Free", "Box", "MaxNorm", "Blockwise", "discrete"]
 
@@ -33,6 +34,7 @@ MODEL_SPACE_PAIRS = [
     ("LSTMActorCritic", "MaxNorm"),
     ("MinGRUActorCritic", "Blockwise"),
     ("LSTMActorCritic", "discrete"),
+    ("CommGNNActorCritic", "MaxNorm"),
 ]
 
 

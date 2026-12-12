@@ -828,7 +828,9 @@ def minimize(
                 params,
                 value=pe,
                 grad=free_grads,
-                value_fn=lambda p, *args, **kw: value_fn(p)[0],
+                # An optax line search rejects an extra argument that value_fn
+                # does not name.
+                value_fn=lambda p, *args, inverse_mass=None, **kw: value_fn(p)[0],
                 inverse_mass=inverse_mass,
             )
         updates = jax.tree.map(lambda x: jnp.where(mask, x, 0.0), updates)

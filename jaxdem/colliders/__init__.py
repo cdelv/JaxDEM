@@ -52,7 +52,8 @@ class Collider(Factory, ABC):
     overflow: jax.Array = field(
         default_factory=lambda: jnp.array(False, dtype=bool), kw_only=True
     )
-    """True when a collider overflow occurred."""
+    """True when the last search overflowed. The next search replaces the value:
+    :meth:`jaxdem.System.check_overflow` also reports an earlier overflow."""
 
     supported_search_geometries: ClassVar[frozenset[SearchGeometry] | None] = None
     """Supported hashed geometries, or ``None`` for displacement-only search."""
