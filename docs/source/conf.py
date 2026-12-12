@@ -94,6 +94,9 @@ source_suffix = {
     ".rst": "restructuredtext",
     ".md": "markdown",
 }
+# index.rst supplies the page title and includes README.md, whose sections
+# start at H2 so that GitHub renders them at the usual size.
+suppress_warnings = ["myst.header"]
 
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 os.environ.setdefault("JAXDEM_DOCS_VISUALS", "1")

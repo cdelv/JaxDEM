@@ -139,3 +139,14 @@ table.sg-datatable.table-striped > tbody > tr > td {
     cursor: pointer;
     color: var(--pst-color-link);
 }
+
+/* The README gallery is a raw HTML table: let it fill the page. */
+table.readme-gallery {
+    width: 100%;
+    table-layout: fixed;
+}
+
+table.readme-gallery td {
+    padding: 0.5rem;
+    vertical-align: top;
+}

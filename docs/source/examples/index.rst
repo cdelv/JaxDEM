@@ -63,8 +63,8 @@ Reinforcement learning
 ----------------------
 
 Start with the :doc:`training tutorial <../auto_examples/intro_to_rl>` and the
-other RL guides in the :doc:`../user_guide/index` for the optional,
-experimental reinforcement-learning subsystem.
+other RL guides in the :doc:`../user_guide/index` for the optional
+reinforcement-learning subsystem.
 
 .. toctree::
    :maxdepth: 1
