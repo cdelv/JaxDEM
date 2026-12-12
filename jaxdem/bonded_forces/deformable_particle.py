@@ -289,38 +289,39 @@ class DeformableParticleModel(BondedForceModel):
                 if vertices.shape[-1] == 3
                 else compute_element_properties_2D
             )
-            (
-                initial_element_normals,
-                computed_initial_element_measures,
-                partial_body_contents,
-            ) = compute_fn(vertices[elements])
-
-            if em is not None and initial_element_measures is None:
-                initial_element_measures = computed_initial_element_measures
-
+            element_verts = vertices[elements]
             if ec is not None and initial_body_contents is None:
-                elements_arr = elements
                 if elements_id is None:
                     assert ec.shape == (
                         1,
                     ), f"Content elasticity coefficient (ec) has shape {ec.shape}, but should have shape (..., 1) if elements_id is not provided."
-                    elements_id = jnp.zeros(elements_arr.shape[0], dtype=int)
+                    elements_id = jnp.zeros(elements.shape[0], dtype=int)
                 elements_id_arr = cast(jax.Array, elements_id)
                 assert (
-                    elements_id_arr.shape == elements_arr.shape[:-1]
-                ), f"elements_id.shape={elements_id_arr.shape} does not match elements.shape[:-1]={elements_arr.shape[:-1]}. elements.shape={elements_arr.shape}."
+                    elements_id_arr.shape == elements.shape[:-1]
+                ), f"elements_id.shape={elements_id_arr.shape} does not match elements.shape[:-1]={elements.shape[:-1]}. elements.shape={elements.shape}."
                 assert jnp.max(elements_id_arr) + 1 == ec.shape[-1], (
                     "Number of unique body IDs in elements_id does not match "
                     "number of content elasticity coefficients (ec). "
                     f"ec.shape={ec.shape}."
                 )
-                partial_body_contents = compute_fn(
-                    _centered_elements(
-                        vertices, elements_arr, elements_id_arr, ec.shape[-1]
-                    )
-                )[2]
+                element_verts = _centered_elements(
+                    vertices, elements, elements_id_arr, ec.shape[-1]
+                )
+            (
+                initial_element_normals,
+                computed_initial_element_measures,
+                partial_body_contents,
+            ) = compute_fn(element_verts)
+
+            if em is not None and initial_element_measures is None:
+                initial_element_measures = computed_initial_element_measures
+
+            if ec is not None and initial_body_contents is None:
                 initial_body_contents = jax.ops.segment_sum(
-                    partial_body_contents, elements_id_arr, num_segments=ec.shape[-1]
+                    partial_body_contents,
+                    cast(jax.Array, elements_id),
+                    num_segments=ec.shape[-1],
                 )
 
         # Contents
@@ -815,7 +816,6 @@ class DeformableParticleModel(BondedForceModel):
 
         if dp_model.elements is not None:
             current_element_indices = dp_model.elements
-            element_vertices = vertices[current_element_indices]
             if dp_model.ec is not None and dp_model.elements_id is not None:
                 element_vertices = _centered_elements(
                     vertices,
@@ -823,6 +823,8 @@ class DeformableParticleModel(BondedForceModel):
                     dp_model.elements_id,
                     dp_model.ec.shape[-1],
                 )
+            else:
+                element_vertices = vertices[current_element_indices]
             element_normal, element_measure, partial_content = (
                 compute_element_properties(element_vertices)
             )
@@ -1003,11 +1005,7 @@ def angle_between_normals(n1: jax.Array, n2: jax.Array) -> jax.Array:
         bendings consistent with the runtime energy, use
         :func:`signed_bending_angles` instead.
     """
-    cos = dot(n1, n2)
-    sin = cross(n1, n2)
-    if sin.ndim > cos.ndim:
-        sin = norm(sin)
-    return jnp.atan2(sin, cos)
+    return jnp.atan2(norm(cross(n1, n2)), dot(n1, n2))
 
 
 @partial(jax.named_call, name="DeformableParticleModel.signed_bending_angles")

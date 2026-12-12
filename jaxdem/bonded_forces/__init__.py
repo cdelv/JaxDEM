@@ -76,7 +76,6 @@ class BondedForceModel(Factory, ABC):
         """
         raise NotImplementedError
 
-    @jax.jit(inline=True)
     @abstractmethod
     def compute_potential_energy(
         self,
@@ -147,9 +146,9 @@ class BondedForceModel(Factory, ABC):
         if not models:
             raise ValueError("BondedForceModel.stack() received an empty list")
 
-        ref_tree = jax.tree.structure(models[0])
+        ref_tree: Any = jax.tree.structure(models[0])
         for m in models[1:]:
-            if str(jax.tree.structure(m)) != str(ref_tree):
+            if ref_tree != jax.tree.structure(m):
                 raise ValueError(
                     "BondedForceModel.stack() expects identical field structure across models."
                 )

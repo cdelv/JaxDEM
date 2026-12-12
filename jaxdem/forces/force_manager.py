@@ -373,23 +373,19 @@ class ForceManager:
 
         # COM-frame forces (applied at clump COM; should not induce torque via lever arm)
         F_com = system.force_manager.external_force_com
-        # 2. Sum the managed contributions before adding the external buffers.
+        # 2. Sum the managed contributions into the particle / COM accumulators.
         if system.force_manager.force_functions:
-            pos = state.pos_c if state.only_spheres else state.pos_c + r_i
-            fp: jax.Array | int = 0
-            fc: jax.Array | int = 0
-            tp: jax.Array | int = 0
+            pos = state.pos
             for force_fn, is_com in zip(
                 system.force_manager.force_functions,
                 system.force_manager.is_com_force,
             ):
                 f, t = force_fn(pos, state, system)
-                fp += (1.0 - is_com) * f
-                fc += is_com * f
-                tp += t
-            F_part += fp
-            F_com += fc
-            T_part += tp
+                if is_com:
+                    F_com = F_com + f
+                else:
+                    F_part = F_part + f
+                T_part = T_part + t
 
         # 3. All accumulators now hold genuinely per-particle contributions
         # (clump-replicated writes from add_force(is_com=True) and add_torque
@@ -461,7 +457,6 @@ class ForceManager:
         # force, so use the clump COM ``pos_c`` (identical on all members).
         # Every clump member stores the *total* clump mass, so divide by the
         # member count to avoid overcounting clump contributions.
-        pos = state.pos_c if state.only_spheres else state.pos
         gravity_energy = dot(system.force_manager.gravity, state.pos_c) * state.mass
         if not state.only_spheres:
             count = jnp.bincount(state.clump_id, length=state.N)[state.clump_id]
@@ -470,11 +465,10 @@ class ForceManager:
 
         # 2. Custom Energy Functions
         if system.force_manager.energy_functions:
-            pe_custom: jax.Array | int = 0
+            pos = state.pos
             for energy_fn in system.force_manager.energy_functions:
                 if energy_fn is not None:
-                    pe_custom += jnp.sum(energy_fn(pos, state, system))
-            pe += pe_custom
+                    pe = pe + jnp.sum(energy_fn(pos, state, system))
 
         return pe
 
