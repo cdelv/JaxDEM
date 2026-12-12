@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import jax
-import jax.numpy as jnp
 
 from dataclasses import dataclass
 from functools import partial
@@ -20,7 +19,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..system import System
 
 
-@jax.jit
+@jax.jit(inline=True)
 @partial(jax.named_call, name="spiral.omega_dot")
 def omega_dot(
     w: jax.Array, torque: jax.Array, inertia: jax.Array, inv_inertia: jax.Array
@@ -33,6 +32,29 @@ def omega_dot(
         return torque * inv_inertia
 
     raise ValueError(f"omega_dot supports D in {{1,3}}, got shape {w.shape}")
+
+
+def _ssprk3_omega_step(
+    ang_vel: jax.Array,
+    torque: jax.Array,
+    inertia: jax.Array,
+    inv_inertia: jax.Array,
+    dt: jax.Array,
+    mask: jax.Array,
+    *,
+    only_spheres: bool,
+    w_dot: jax.Array | None = None,
+) -> jax.Array:
+    """Advance body-frame angular velocity by ``dt`` with SSPRK3 (or Euler for spheres)."""
+    if only_spheres:
+        rate = torque * inv_inertia if w_dot is None else w_dot
+        return ang_vel + mask * dt * rate
+    k1 = dt * (
+        omega_dot(ang_vel, torque, inertia, inv_inertia) if w_dot is None else w_dot
+    )
+    k2 = dt * omega_dot(ang_vel + k1, torque, inertia, inv_inertia)
+    k3 = dt * omega_dot(ang_vel + 0.25 * (k1 + k2), torque, inertia, inv_inertia)
+    return ang_vel + mask * (k1 + k2 + 4.0 * k3) / 6.0
 
 
 @RotationIntegrator.register("spiral")
@@ -100,8 +122,8 @@ class Spiral(RotationIntegrator):
         del Valle et. al, SPIRAL: An efficient algorithm for the integration of the equation of rotational motion, https://doi.org/10.1016/j.cpc.2023.109077.
 
         """
-        dt_2 = system.dt / 2
         inv_inertia = 1.0 / state.inertia
+        mask = free_mask(state)
 
         if state.dim == 3:
             ang_vel = state.q.rotate_back(state.q, state.ang_vel)
@@ -110,35 +132,28 @@ class Spiral(RotationIntegrator):
             ang_vel = state.ang_vel  # (N, 1)
             torque = state.torque  # (N, 1)
         if state.only_spheres:
-            w_dot = torque * inv_inertia * free_mask(state)
+            w_dot = torque * inv_inertia * mask
         else:
-            w_dot = omega_dot(ang_vel, torque, state.inertia, inv_inertia) * free_mask(
-                state
-            )
+            w_dot = omega_dot(ang_vel, torque, state.inertia, inv_inertia) * mask
 
         # Rotation vectors whose half-angles are dt/2*|w| and (dt/2)^2*|w_dot|.
-        rotvec1 = 2.0 * dt_2 * ang_vel
-        rotvec2 = 2.0 * dt_2 * dt_2 * w_dot
-        if state.dim == 2:
-            rotvec1 = jnp.array([0.0, 0.0, 1.0]) * rotvec1
-            rotvec2 = jnp.array([0.0, 0.0, 1.0]) * rotvec2
-
-        dq = Quaternion.from_small_rotvec(rotvec1) @ Quaternion.from_small_rotvec(
-            rotvec2
-        )
+        dq = Quaternion.from_small_rotvec(
+            system.dt * ang_vel
+        ) @ Quaternion.from_small_rotvec(0.5 * system.dt * system.dt * w_dot)
 
         q_next = state.q @ dq
         state.q = q_next.unit(q_next)
 
-        if state.only_spheres:
-            ang_vel += system.dt * w_dot
-        else:
-            k1 = system.dt * w_dot
-            k2 = system.dt * omega_dot(ang_vel + k1, torque, state.inertia, inv_inertia)
-            k3 = system.dt * omega_dot(
-                ang_vel + 0.25 * (k1 + k2), torque, state.inertia, inv_inertia
-            )
-            ang_vel += free_mask(state) * (k1 + k2 + 4.0 * k3) / 6.0
+        ang_vel = _ssprk3_omega_step(
+            ang_vel,
+            torque,
+            state.inertia,
+            inv_inertia,
+            system.dt,
+            mask,
+            only_spheres=state.only_spheres,
+            w_dot=w_dot,
+        )
 
         if state.dim == 3:
             state.ang_vel = state.q.rotate(state.q, ang_vel)  # to lab

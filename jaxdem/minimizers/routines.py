@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from ..forces.force_manager import default_energy_func
 from ..utils.quaternion import Quaternion
-from ..utils.linalg import cross, dot, norm, norm2
+from ..utils.linalg import norm, norm2
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..colliders import Collider
@@ -326,8 +326,7 @@ def _delta_params_to_state(
     topology = state.body_topology() if topology is None else topology
     rotation = params["rotation"]
     if state.dim == 2:
-        rotvec = jnp.concatenate([jnp.zeros_like(params["pos_c"]), rotation], axis=-1)
-        delta_q = Quaternion.from_rotvec(rotvec)
+        delta_q = Quaternion.from_rotvec(rotation)
     else:
         unit = rotation * jax.lax.rsqrt(norm2(rotation)[..., None])
         delta_q = Quaternion.create(unit[..., :1], unit[..., 1:])
@@ -346,19 +345,18 @@ def _rotation_pullback(rotation: jax.Array, gradient: jax.Array) -> jax.Array:
     """Pull a world angular gradient back to fixed optimizer coordinates."""
     if rotation.shape[-1] == 1:
         return gradient
-    w, xyz = rotation[..., :1], rotation[..., 1:]
-    scalar = -dot(xyz, gradient)[..., None]
-    vector = w * gradient + cross(gradient, xyz)
-    return 2.0 * jnp.concatenate([scalar, vector], axis=-1) / norm2(rotation)[..., None]
+    q = Quaternion(rotation[..., :1], rotation[..., 1:])
+    prod = Quaternion(jnp.zeros_like(q.w), gradient) @ q
+    return 2.0 * jnp.concatenate([prod.w, prod.xyz], axis=-1) / norm2(rotation)[..., None]
 
 
 def _rotation_residual(rotation: jax.Array, gradient: jax.Array) -> jax.Array:
     """Recover the world angular residual independently of quaternion scale."""
     if rotation.shape[-1] == 1:
         return gradient
-    w, xyz = rotation[..., :1], rotation[..., 1:]
-    gw, gxyz = gradient[..., :1], gradient[..., 1:]
-    return 0.5 * (w * gxyz - xyz * gw + cross(xyz, gxyz))
+    q = Quaternion(rotation[..., :1], rotation[..., 1:])
+    g = Quaternion(gradient[..., :1], gradient[..., 1:])
+    return 0.5 * (g @ Quaternion.conj(q)).xyz
 
 
 def _rotation_inverse_inertia(
@@ -376,7 +374,9 @@ def _rotation_inverse_inertia(
         return generalized / inertia
     world = _rotation_residual(rotation, generalized)
     omega = Quaternion.rotate(q, Quaternion.rotate_back(q, world) / inertia)
-    return 0.25 * norm2(rotation)[..., None] * _rotation_pullback(rotation, omega)
+    r_q = Quaternion(rotation[..., :1], rotation[..., 1:])
+    prod = Quaternion(jnp.zeros_like(r_q.w), omega) @ r_q
+    return 0.5 * jnp.concatenate([prod.w, prod.xyz], axis=-1)
 
 
 @jax.custom_vjp

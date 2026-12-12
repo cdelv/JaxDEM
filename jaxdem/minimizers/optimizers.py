@@ -327,9 +327,11 @@ def fire(
         )
         speed2 = jnp.maximum(_tree_dot(v_half, p_half), 0.0)
         force2 = jnp.maximum(_tree_dot(F, accel), 0.0)
-        mixing = new_alpha * jnp.where(
-            force2 > 0.0, jnp.sqrt(speed2 / jnp.where(force2 > 0.0, force2, 1.0)), 0.0
+        positive_ratio = (speed2 > 0.0) & (force2 > 0.0)
+        safe_ratio = jnp.where(
+            positive_ratio, speed2 / jnp.where(force2 > 0.0, force2, 1.0), 1.0
         )
+        mixing = new_alpha * jnp.where(positive_ratio, jnp.sqrt(safe_ratio), 0.0)
 
         def mix(x: jax.Array, f: jax.Array) -> jax.Array:
             return jnp.where(downhill, x * (1.0 - new_alpha) + f * mixing, 0.0)
@@ -426,11 +428,13 @@ def damped_newtonian(
         F = jax.tree.map(lambda u: -u, updates)
         v_half_prev = state.vel
 
-        def update_vel(vh: jax.Array, f: jax.Array) -> jax.Array:
-            vk = (vh + f * state.dt / 2.0) / (1.0 + gamma * state.dt / 2.0)
-            return vk * (1.0 - gamma * state.dt / 2.0) + f * state.dt / 2.0
-
-        v_half = jax.tree.map(update_vel, v_half_prev, F)
+        half_g_dt = 0.5 * gamma * state.dt
+        inv_denom = 1.0 / (1.0 + half_g_dt)
+        vel_scale = (1.0 - half_g_dt) * inv_denom
+        force_scale = state.dt * inv_denom
+        v_half = jax.tree.map(
+            lambda vh, f: vel_scale * vh + force_scale * f, v_half_prev, F
+        )
         updates_to_apply = jax.tree.map(lambda v: v * state.dt, v_half)
 
         new_state = DampedNewtonianState(vel=v_half, dt=state.dt)
@@ -500,9 +504,10 @@ def _scale_by_conjugate_gradient() -> Any:
         g = updates
         y = jax.tree.map(lambda gk, gp: gk - gp, g, state.grad_prev)
         denom = _tree_dot(state.grad_prev, state.grad_prev)
-        beta = jnp.where(denom > 0.0, _tree_dot(g, y) / denom, 0.0)
+        active = (state.count > 0) & (denom > 0.0)
+        safe_denom = jnp.where(active, denom, 1.0)
         # PR+ restart (and steepest descent on the first step).
-        beta = jnp.where(state.count == 0, 0.0, jnp.maximum(beta, 0.0))
+        beta = jnp.where(active, jnp.maximum(_tree_dot(g, y) / safe_denom, 0.0), 0.0)
 
         direction = jax.tree.map(lambda gk, dp: -gk + beta * dp, g, state.dir_prev)
         # Powell restart: if the direction is not downhill, reset to -g.

@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import jax
-import jax.numpy as jnp
 
 from dataclasses import dataclass
 from functools import partial
@@ -13,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from ..utils.quaternion import Quaternion
 from . import RotationIntegrator, free_mask
-from .spiral import omega_dot
+from .spiral import _ssprk3_omega_step
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..state import State
@@ -31,6 +30,25 @@ class VelocityVerletSpiral(RotationIntegrator):
     Sphere mode uses isotropic inertia to integrate angular velocity in the
     lab frame. Quaternion updates retain the physical spin.
     """
+
+    @staticmethod
+    def _half_kick(state: State, dt_2: jax.Array) -> jax.Array:
+        use_body_frame = state.dim == 3 and not state.only_spheres
+        if use_body_frame:
+            ang_vel = state.q.rotate_back(state.q, state.ang_vel)
+            torque = state.q.rotate_back(state.q, state.torque)
+        else:
+            ang_vel = state.ang_vel
+            torque = state.torque
+        return _ssprk3_omega_step(
+            ang_vel,
+            torque,
+            state.inertia,
+            1.0 / state.inertia,
+            dt_2,
+            free_mask(state),
+            only_spheres=state.only_spheres,
+        )
 
     @staticmethod
     @jax.jit(inline=True)
@@ -84,33 +102,10 @@ class VelocityVerletSpiral(RotationIntegrator):
         del Valle et. al, SPIRAL: An efficient algorithm for the integration of the equation of rotational motion, https://doi.org/10.1016/j.cpc.2023.109077.
 
         """
-        dt_2 = system.dt / 2.0
-        inv_inertia = 1.0 / state.inertia
-        mask = free_mask(state)
-
-        if state.dim == 3 and not state.only_spheres:
-            ang_vel = state.q.rotate_back(state.q, state.ang_vel)
-            torque = state.q.rotate_back(state.q, state.torque)
-        else:
-            ang_vel = state.ang_vel
-            torque = state.torque
-
-        if state.only_spheres:
-            ang_vel += mask * dt_2 * torque * inv_inertia
-        else:
-            k1 = dt_2 * omega_dot(ang_vel, torque, state.inertia, inv_inertia)
-            k2 = dt_2 * omega_dot(ang_vel + k1, torque, state.inertia, inv_inertia)
-            k3 = dt_2 * omega_dot(
-                ang_vel + 0.25 * (k1 + k2), torque, state.inertia, inv_inertia
-            )
-
-            ang_vel += mask * (k1 + k2 + 4.0 * k3) / 6.0
+        ang_vel = VelocityVerletSpiral._half_kick(state, 0.5 * system.dt)
 
         # Rotation vector whose half-angle is dt/2*|w|.
-        rotvec = 2.0 * dt_2 * ang_vel
-        if state.dim == 2:
-            rotvec = jnp.array([0.0, 0.0, 1.0]) * rotvec
-        dq = Quaternion.from_small_rotvec(rotvec)
+        dq = Quaternion.from_small_rotvec(system.dt * ang_vel)
 
         # Lab-frame increments multiply on the left. Body-frame increments
         # multiply on the right.
@@ -162,27 +157,7 @@ class VelocityVerletSpiral(RotationIntegrator):
         del Valle et. al, SPIRAL: An efficient algorithm for the integration of the equation of rotational motion, https://doi.org/10.1016/j.cpc.2023.109077.
 
         """
-        dt_2 = system.dt / 2.0
-        inv_inertia = 1.0 / state.inertia
-        mask = free_mask(state)
-
-        if state.dim == 3 and not state.only_spheres:
-            ang_vel = state.q.rotate_back(state.q, state.ang_vel)
-            torque = state.q.rotate_back(state.q, state.torque)
-        else:
-            ang_vel = state.ang_vel
-            torque = state.torque
-
-        if state.only_spheres:
-            ang_vel += mask * dt_2 * torque * inv_inertia
-        else:
-            k1 = dt_2 * omega_dot(ang_vel, torque, state.inertia, inv_inertia)
-            k2 = dt_2 * omega_dot(ang_vel + k1, torque, state.inertia, inv_inertia)
-            k3 = dt_2 * omega_dot(
-                ang_vel + 0.25 * (k1 + k2), torque, state.inertia, inv_inertia
-            )
-
-            ang_vel += mask * (k1 + k2 + 4.0 * k3) / 6.0
+        ang_vel = VelocityVerletSpiral._half_kick(state, 0.5 * system.dt)
 
         if state.dim == 3 and not state.only_spheres:
             state.ang_vel = state.q.rotate(state.q, ang_vel)  # to lab

@@ -102,16 +102,22 @@ class Quaternion:
     def from_rotvec(rotvec: jax.Array) -> "Quaternion":
         r"""Build a unit quaternion from an axis-angle rotation vector.
 
-        For a rotation vector :math:`\vec{\theta} = \theta \hat{u}` (angle
+        For a 3D rotation vector :math:`\vec{\theta} = \theta \hat{u}` (angle
         :math:`\theta = \|\vec{\theta}\|` about the unit axis :math:`\hat{u}`):
 
         .. math::
             q = \left(\cos\frac{\theta}{2},\; \hat{u} \sin\frac{\theta}{2}\right)
 
+        For a 2D rotation angle of shape ``(..., 1)`` about the z-axis:
+
+        .. math::
+            q = \left(\cos\frac{\theta}{2},\; \left(0, 0, \sin\frac{\theta}{2}\right)\right)
+
         Parameters
         ----------
         rotvec : jax.Array
-            Rotation vector(s) of shape `(..., 3)`.
+            Rotation vector(s) of shape ``(..., 3)`` or 2D angle(s) of shape
+            ``(..., 1)``.
 
         Returns
         -------
@@ -119,6 +125,13 @@ class Quaternion:
             The corresponding unit quaternion with `w` of shape `(..., 1)`
             and `xyz` of shape `(..., 3)`.
         """
+        if rotvec.shape[-1] == 1:
+            half = 0.5 * rotvec
+            zeros = jnp.zeros_like(half)
+            return Quaternion(
+                jnp.cos(half),
+                jnp.concatenate([zeros, zeros, jnp.sin(half)], axis=-1),
+            )
         n2 = dot(rotvec, rotvec)
         safe_n2 = jnp.maximum(n2, 1e-16)
         theta = jnp.sqrt(safe_n2)
@@ -165,9 +178,18 @@ class Quaternion:
     def from_small_rotvec(rotvec: jax.Array) -> "Quaternion":
         r"""Build a unit quaternion from a small axis-angle rotation vector.
 
-        Uses a 2nd-order Taylor series approximation which is more efficient
-        and avoids trigonometric functions and square roots.
+        Accepts 3D vectors of shape ``(..., 3)`` or 2D angles of shape
+        ``(..., 1)`` about the z-axis. Uses a 2nd-order Taylor series
+        approximation which is more efficient and avoids trigonometric
+        functions and square roots.
         """
+        if rotvec.shape[-1] == 1:
+            n2 = rotvec * rotvec
+            zeros = jnp.zeros_like(rotvec)
+            return Quaternion(
+                1.0 - n2 / 8.0,
+                jnp.concatenate([zeros, zeros, rotvec * (0.5 - n2 / 48.0)], axis=-1),
+            )
         n2 = dot(rotvec, rotvec)
         cos_half = 1.0 - n2 / 8.0
         sinc_factor = 0.5 - n2 / 48.0

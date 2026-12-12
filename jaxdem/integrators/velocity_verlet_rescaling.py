@@ -165,8 +165,9 @@ class VelocityVerletRescaling(VelocityVerlet):
         scale = jnp.where(should_rescale, scale, 1.0)[..., None, None]
 
         state.vel = jnp.where(free, state.vel * scale, state.vel)
-        ang_scale = jnp.where(can_rot, scale, 1.0)
-        state.ang_vel = jnp.where(free, state.ang_vel * ang_scale, state.ang_vel)
+        state.ang_vel = jnp.where(
+            free & (can_rot != 0), state.ang_vel * scale, state.ang_vel
+        )
 
         return state, system
 
