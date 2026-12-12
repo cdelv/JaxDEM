@@ -119,14 +119,14 @@ Each animation is a JaxDEM simulation. The line below each one gives the size of
 <b>87&nbsp;s</b> · 146 million particle-steps/s</sub>
 </td>
 <td colspan="2" width="33%" valign="top">
-<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/shells.webp" width="100%" alt="One hundred soft shells in a box: a lid presses them against each other, and they get their round shape back when the lid goes up">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/shells.webp" width="100%" alt="One hundred soft shells in a box: a lid presses them against each other and holds them, and they lose their round shape to fill the gaps">
 <br>
-<b>Soft shells.</b> A lid presses 100 soft shells into the bottom of a box and then goes back up. Each shell is one deformable particle: a closed mesh of 162 nodes with an energy for its volume, its area, its edge lengths and its bending. The shells lose their round shape to fill the gaps between them, and they get it back when the lid goes up.
+<b>Soft shells.</b> A lid presses 100 soft shells into the bottom of a box and holds them there. Each shell is one deformable particle: a closed mesh of 162 nodes with an energy for its volume, its area, its edge lengths and its bending. Under the lid, the shells lose their round shape and fill the gaps between them.
 <a href="https://cdelv.github.io/JaxDEM/auto_examples/deformable_particle_guide.html">Deformable particle guide</a>
 <br>
-<sub>100 shells · 16,200 nodes · 676 lid spheres · 36,000 time steps
+<sub>100 shells · 16,200 nodes · 676 lid spheres · 24,000 time steps
 <br>
-<b>89&nbsp;s</b> · 10 million particle-steps/s</sub>
+<b>60&nbsp;s</b> · 10 million particle-steps/s</sub>
 </td>
 <td colspan="2" width="33%" valign="top">
 <img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/jamming.webp" width="100%" alt="A jammed packing of disks with its force network, moving along its softest vibrational mode">

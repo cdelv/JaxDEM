@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Part of the JaxDEM project - https://github.com/cdelv/JaxDEM
-"""One hundred soft shells in a box. A lid moves down on them and back.
+"""One hundred soft shells in a box. A lid moves down on them and holds them.
 
 Each shell is a deformable particle: a closed triangle mesh with an energy for
 its area, its volume, its edge lengths and its bending. The lid is a sheet of
@@ -14,12 +14,12 @@ import jax.numpy as jnp
 import numpy as np
 
 import jaxdem as jdem
-from common import FLOOR, PALETTE, SLATE, Scene, load, record, rgb, save, steady, steady_loop
+from common import FLOOR, PALETTE, SLATE, Scene, load, one_shot, record, rgb, save, steady
 from jaxdem.utils.particle_creation import create_dp_container, create_ga_state
 
 SIDE, LAYERS, NODES = 5, 4, 162
 R, NODE_R, DT = 1.0, 0.2, 2.5e-4
-SETTLE, PERIOD, STROKE = 3.0, 3.0, 5.4
+SETTLE, PRESS, HOLD, STROKE = 3.0, 1.5, 1.5, 5.4
 PITCH = 2 * R + 0.15
 BOX = SIDE * PITCH + 0.3
 
@@ -52,8 +52,8 @@ is_lid = jnp.arange(state.N) >= n
 def drive_lid(state, system):
     """Give the lid its velocity. Fixed spheres keep the velocity that you set."""
     t = system.time - SETTLE
-    w = 2 * jnp.pi / PERIOD
-    vz = jnp.where(t > 0, -0.5 * STROKE * w * jnp.sin(w * t), 0.0)
+    w = jnp.pi / PRESS
+    vz = jnp.where((t > 0) & (t < PRESS), -0.5 * STROKE * w * jnp.sin(w * t), 0.0)  # down, then no motion
     return replace(state, vel=jnp.where(is_lid[:, None], jnp.array([0.0, 0.0, 1.0]) * vz, state.vel)), system
 
 
@@ -79,14 +79,15 @@ system = jdem.System.create(
 state, system = jdem.System.initialize(state, system)
 print(f"{bodies} shells x {NODES} nodes = {n:,} nodes, {len(triangles):,} triangles", flush=True)
 
-# Settle, then record two lid periods. The first one makes the loop. The second one supplies the blend.
-stride = round(PERIOD / DT / 80)
+# Settle, then record the press and the hold. The first frame is the settled bed.
+stride = round((PRESS + HOLD) / DT / 80)
+strides = [0] + [stride] * 80
 t0 = time.time()
 state, system = jdem.System.step_dynamic(state, system, n=round(SETTLE / DT))
-state, system, times = record("shells", state, system, [stride] * 160)
+state, system, times = record("shells", state, system, strides)
 system.check_overflow()
-steps, wall = round(SETTLE / DT) + 160 * stride, time.time() - t0
-print(f"{steps:,} steps in {wall:.0f} s (with compilation), {steady(state.N, [stride] * 160, times):.0f} million particle-steps/s after compilation", flush=True)
+steps, wall = round(SETTLE / DT) + 80 * stride, time.time() - t0
+print(f"{steps:,} steps in {wall:.0f} s (with compilation), {steady(state.N, strides, times):.0f} million particle-steps/s after compilation", flush=True)
 pos = load("shells")
 nodes, height = pos[:, :n], pos[:, n, 2]
 
@@ -114,4 +115,4 @@ for p, z in zip(nodes, height):
     move(surface(p))
     press(slab + [0, 0, z - 0.3])
     frames.append(scene.frame())
-save("shells", *steady_loop(frames, period=80, fade=10), max_mb=1.6)
+save("shells", *one_shot(frames, hold_start=600, hold_end=2000), max_mb=1.6)
