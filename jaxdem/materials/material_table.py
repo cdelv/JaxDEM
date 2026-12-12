@@ -111,16 +111,14 @@ class MaterialTable:
             If an entry is not a dataclass instance with scalar fields.
 
         """
-        all_keys = {f.name for m in mats for f in fields(m)}
-        scalars: dict[str, list[float]] = {k: [] for k in all_keys}
-        for m in mats:
-            for k in all_keys:
-                scalars[k].append(getattr(m, k, fill))
-
+        all_keys = dict.fromkeys(f.name for m in mats for f in fields(m))
         if matcher is None:
             matcher = MaterialMatchmaker.create("harmonic")
 
-        props = {k: jnp.asarray(v, dtype=float) for k, v in scalars.items()}
+        props = {
+            k: jnp.asarray([getattr(m, k, fill) for m in mats], dtype=float)
+            for k in all_keys
+        }
         pair = {
             f"{k}_eff": matcher.get_effective_property(a[:, None], a[None, :])
             for k, a in props.items()
@@ -170,18 +168,6 @@ class MaterialTable:
 
         """
         return next(iter(self.props.values())).shape[0]
-
-    # TODO: add and merge methods similar to State, returning the corresponding material ID when adding or merging.
-    # Will need to handle the underlying Dict[str, jax.Array] structures and recompute pair properties.
-    # This might require some JAX array manipulations within the `props` and `pair` dictionaries.
-
-    # Example placeholders for future methods:
-    # @staticmethod
-    # def merge(table1: MaterialTable, table2: MaterialTable) -> MaterialTable:
-    #    """Merges two MaterialTable instances."""
-    #    # Logic would involve combining props, then recomputing pair based on the combined set
-    #    # and ensuring material IDs are consistent if coming from different tables.
-    #    pass
 
     @property
     def metadata(self) -> dict[str, Any]:

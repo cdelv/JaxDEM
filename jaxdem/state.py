@@ -659,29 +659,12 @@ class State:
                 "inertia",
                 "fixed",
             )
-            flat_ids = self.clump_id.reshape((-1, self.N))
-            particle_indices = jnp.arange(self.N)
-
-            def representatives(ids: jax.Array) -> jax.Array:
-                return (
-                    jnp.full((self.N,), self.N, dtype=ids.dtype)
-                    .at[ids]
-                    .min(particle_indices)
-                )
-
-            representative = jax.vmap(representatives)(flat_ids)
-            member_representative = jnp.take_along_axis(
-                representative, flat_ids, axis=1
-            )
-
+            topology = self.body_topology()
             fields = [(name, getattr(self, name)) for name in replicated]
             fields.extend((("q.w", self.q.w), ("q.xyz", self.q.xyz)))
             for name, arr in fields:
-                values = arr.reshape((-1, self.N, *arr.shape[self.clump_id.ndim :]))
-                expected = jax.vmap(lambda value, index: value[index])(
-                    values, member_representative
-                )
-                if not bool(jnp.all(values == expected)):
+                expected = topology.gather_members(topology.gather_representatives(arr))
+                if not bool(jnp.all(arr == expected)):
                     raise ValueError(f"Clump field '{name}' is not replicated.")
 
     def _validate_contact_topology(self) -> None:
@@ -1128,6 +1111,7 @@ class State:
             else jnp.asarray(volume, dtype=float)
         )
 
+        relabel_clumps = clump_id is not None
         clump_id = (
             jnp.broadcast_to(jnp.arange(N, dtype=int), pos_c.shape[:-1])
             if clump_id is None
@@ -1272,7 +1256,7 @@ class State:
             else jnp.asarray(inertia, dtype=float)
         )
 
-        if N > 0:
+        if N > 0 and relabel_clumps:
             # Relabel clump ids into [0, N) independently per batch: a global
             # unique over a batched (..., N) array can see more than N distinct
             # ids and would corrupt the labels.

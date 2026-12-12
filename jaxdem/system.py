@@ -59,6 +59,19 @@ def _save_state_system(state: State, system: System) -> tuple[State, System]:
     return state, system
 
 
+def _validate_layout(state: State, system: System, caller: str) -> int:
+    """Validate matching unbatched (N, dim) or stacked (B, N, dim) layout."""
+    rank = state.pos_c.ndim
+    if rank not in (2, 3) or system.dt.ndim != rank - 2:
+        raise ValueError(
+            f"System.{caller}() requires matching state and system layouts: "
+            "(N, dim) with a scalar system, or (B, N, dim) with a stacked system. "
+            f"Got state.pos_c.shape={state.pos_c.shape} and "
+            f"system.dt.shape={system.dt.shape}."
+        )
+    return rank
+
+
 @jax.jit(inline=True)
 def _step_once(state: State, system: System) -> tuple[State, System]:
     start_time, tentative_time = system.time, system.time + system.dt
@@ -603,27 +616,28 @@ class System:
 
         from .minimizers.optimizers import CustomGradientTransformation
 
-        minimizer_wrapped = CustomGradientTransformation(
-            opt_obj.init,
-            opt_obj.update,
-            minimizer,
-            minimizer_kw,
-            type_name=getattr(minimizer, "__name__", ""),
-            requires_value=getattr(opt_obj, "requires_value", None),
-        )
+        if (
+            isinstance(opt_obj, CustomGradientTransformation)
+            and opt_obj._constructor is minimizer
+        ):
+            minimizer_wrapped = opt_obj
+        else:
+            minimizer_wrapped = CustomGradientTransformation(
+                opt_obj.init,
+                opt_obj.update,
+                minimizer,
+                minimizer_kw,
+                type_name=getattr(minimizer, "__name__", ""),
+                requires_value=getattr(opt_obj, "requires_value", None),
+            )
 
         if collider is None:
-            if state is not None and "state" not in collider_kw:
-                # Forward the state to colliders whose Create method needs one
-                # (CellList, MultiCellList, NeighborList, ...).
-                from inspect import signature
-
-                from .factory import _normalize_key
-
-                sub_cls = Collider._registry.get(_normalize_key(collider_type))
-                create_fn = getattr(sub_cls, "Create", None)
-                if create_fn is not None and "state" in signature(create_fn).parameters:
-                    collider_kw["state"] = state
+            if (
+                state is not None
+                and "state" not in collider_kw
+                and Collider.accepts_kwarg(collider_type, "state")
+            ):
+                collider_kw["state"] = state
             collider = Collider.create(collider_type, **collider_kw)
 
         history_shape = force_model.history_shape(state_shape[-1])
@@ -637,8 +651,6 @@ class System:
                     f"{history_shape}, but collider '{collider_name}' cannot persist it."
                 )
         else:
-            from dataclasses import replace
-
             expected_shape = pair_shape + history_shape
             history = cast(Any, collider).history
             if history.shape != expected_shape:
@@ -655,7 +667,7 @@ class System:
                         f"'{type(force_model).__name__}'."
                     )
                 history = force_model.init_history(pair_shape, state_shape[-1])
-                collider = replace(cast(Any, collider), history=history)
+                collider = dataclasses.replace(cast(Any, collider), history=history)
 
         if domain is None:
             domain = Domain.create(domain_type, dim=dim, **domain_kw)
@@ -723,14 +735,7 @@ class System:
         >>> state, system = System.initialize(state, system)
         >>> state, system = System.step(state, system, n=100)
         """
-        state_rank = state.pos_c.ndim
-        if state_rank not in (2, 3) or system.dt.ndim != state_rank - 2:
-            raise ValueError(
-                "System.initialize() requires matching state and system layouts: "
-                "(N, dim) with a scalar system, or (B, N, dim) with a stacked system. "
-                f"Got state.pos_c.shape={state.pos_c.shape} and "
-                f"system.dt.shape={system.dt.shape}."
-            )
+        state_rank = _validate_layout(state, system, "initialize")
 
         def initialize_snapshot(st: State, sys: System) -> tuple[State, System]:
             sys = sys.domain.update_bounds(st.pos, sys, padding=st.rad)
@@ -757,11 +762,7 @@ class System:
         physical step. This is an observation, not integrator initialization.
         Custom force callbacks must themselves be pure evaluations.
         """
-        rank = state.pos_c.ndim
-        if rank not in (2, 3) or system.dt.ndim != rank - 2:
-            raise ValueError(
-                "System.evaluate_forces() requires matching state and system layouts."
-            )
+        rank = _validate_layout(state, system, "evaluate_forces")
 
         def evaluate_snapshot(st: State, sys: System) -> tuple[State, System]:
             sys = sys.domain.update_bounds(st.pos, sys, padding=st.rad)
@@ -959,28 +960,11 @@ class System:
         """
         if isinstance(n, bool) or not isinstance(n, int) or n < 0:
             raise ValueError("System.step() requires a nonnegative Python integer `n`.")
+        state_rank = _validate_layout(state, system, "step")
         body = _steps_fori_loop_unrolled
-
-        state_rank = state.pos_c.ndim
-        system_rank = system.dt.ndim
-        if state_rank not in (2, 3):
-            raise ValueError(
-                "System.step() expects state.pos_c with shape (N, dim) or "
-                f"(B, N, dim). Got shape={state.pos_c.shape}."
-            )
-        if system_rank != state_rank - 2:
-            raise ValueError(
-                "System.step() requires matching state and system layouts: "
-                "an unbatched state needs a scalar system, and a batched state "
-                f"needs a stacked system. Got state.pos_c.shape={state.pos_c.shape} "
-                f"and system.dt.shape={system.dt.shape}."
-            )
-
         if state_rank == 3:
             body = jax.vmap(body, in_axes=(0, 0, None))
-        state, system = body(state, system, n)
-
-        return state, system
+        return body(state, system, n)
 
     @staticmethod
     @jax.jit(inline=True)
@@ -998,12 +982,7 @@ class System:
         n_array = jnp.asarray(n)
         if n_array.ndim != 0 or not jnp.issubdtype(n_array.dtype, jnp.integer):
             raise ValueError("System.step_dynamic() requires a scalar integer `n`.")
-        state_rank = state.pos_c.ndim
-        if state_rank not in (2, 3) or system.dt.ndim != state_rank - 2:
-            raise ValueError(
-                "System.step_dynamic() requires (N, dim) with a scalar system "
-                "or (B, N, dim) with a stacked system."
-            )
+        state_rank = _validate_layout(state, system, "step_dynamic")
         body = _steps_fori_loop
         if state_rank == 3:
             body = jax.vmap(body, in_axes=(0, 0, None))

@@ -183,12 +183,16 @@ class Factory(ABC):
                 return val.metadata
             return val
 
+    @staticmethod
+    def _is_component_dict(val: Any) -> bool:
+        return isinstance(val, dict) and val.keys() == {"type", "kw"}
+
     @classmethod
     def _deserialize_kws(cls, val: Any) -> Any:
         if isinstance(val, dict):
-            if "type" in val and "kw" in val and len(val) == 2:
+            if cls._is_component_dict(val):
                 return cls._deserialize_component(val)
-            if "_callable" in val and "path" in val and len(val) == 2:
+            if val.keys() == {"_callable", "path"}:
                 from .utils import decode_callable
 
                 return decode_callable(val["path"])
@@ -219,17 +223,22 @@ class Factory(ABC):
         type_name = data["type"]
         kw = dict(data.get("kw") or {})
         key = _normalize_key(type_name)
-        if cls is not Factory and key in cls._registry:
-            kw = cls._deserialize_kws(kw)
-            return cls.create(type_name, **kw)
-        for root in Factory._factory_subclasses():
+        candidates: tuple[type[Factory], ...] = (
+            (cls, *Factory._factory_subclasses())
+            if cls is not Factory
+            else (*Factory._factory_subclasses(), Factory)
+        )
+        for root in candidates:
             if key in root._registry:
-                kw = root._deserialize_kws(kw)
-                return root.create(type_name, **kw)
-        if key in cls._registry:
-            kw = cls._deserialize_kws(kw)
-            return cls.create(type_name, **kw)
+                return root.create(type_name, **root._deserialize_kws(kw))
         return data
+
+    @classmethod
+    def accepts_kwarg(cls, key: str, param: str) -> bool:
+        """Return whether the registered component's ``Create`` accepts ``param``."""
+        sub_cls = cls._registry.get(_normalize_key(key))
+        create_fn = getattr(sub_cls, "Create", None)
+        return create_fn is not None and param in signature(create_fn).parameters
 
     @classmethod
     @partial(jax.named_call, name="Factory.register")
@@ -315,6 +324,7 @@ class Factory(ABC):
     @staticmethod
     def _resolve_factory_class(ann: Any) -> type[Factory] | None:
         import collections.abc
+        import types
         import typing
         from inspect import Parameter
         from typing import get_args, get_origin
@@ -338,9 +348,7 @@ class Factory(ABC):
                     return root
             return None
         origin = get_origin(ann)
-        if origin is typing.Union or (
-            hasattr(typing, "UnionType") and origin is typing.UnionType
-        ):
+        if origin in (typing.Union, types.UnionType):
             for arg in get_args(ann):
                 res = Factory._resolve_factory_class(arg)
                 if res is not None:
@@ -436,21 +444,14 @@ class Factory(ABC):
             if param is not None and param.annotation is not param.empty:
                 target_cls = cls._resolve_factory_class(param.annotation)
 
-            if target_cls is not None:
-                if (
-                    isinstance(val, dict)
-                    and "type" in val
-                    and "kw" in val
-                    and len(val) == 2
-                ):
-                    kw[p] = target_cls._deserialize_component(val)
-                elif isinstance(val, list) and all(
-                    isinstance(x, dict) and "type" in x and "kw" in x and len(x) == 2
-                    for x in val
-                ):
-                    kw[p] = [target_cls._deserialize_component(x) for x in val]
-                else:
-                    kw[p] = cls._deserialize_kws(val)
+            if target_cls is not None and cls._is_component_dict(val):
+                kw[p] = target_cls._deserialize_component(val)
+            elif (
+                target_cls is not None
+                and isinstance(val, list)
+                and all(cls._is_component_dict(x) for x in val)
+            ):
+                kw[p] = [target_cls._deserialize_component(x) for x in val]
             else:
                 kw[p] = cls._deserialize_kws(val)
 

@@ -36,7 +36,6 @@ class MaterialMatchmaker(Factory, ABC):
 
     @staticmethod
     @abstractmethod
-    @jax.jit
     def get_effective_property(prop1: jax.Array, prop2: jax.Array) -> jax.Array:
         """Compute the effective property from two material properties.
 
