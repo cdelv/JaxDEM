@@ -61,14 +61,8 @@ def randomize_orientations(state: State, key: jax.Array) -> State:
         w_new, xyz_new = _one(key, state.clump_id, state.q.w, state.q.xyz)
         state.q = Quaternion(w_new, xyz_new)
 
-    elif lead_ndim == 1:
-        keys = jax.random.split(key, state.clump_id.shape[0])
-        w_new, xyz_new = jax.vmap(_one)(keys, state.clump_id, state.q.w, state.q.xyz)
-        state.q = Quaternion(w_new, xyz_new)
-
     else:
-        # For stacked trajectories (or other multi-leading-dim states), flatten
-        # and then reshape back to preserve the original layout.
+        # Flatten any leading batch/trajectory axes, vmap over them, and restore layout.
         lead_shape = state.clump_id.shape[:-1]
         ids = state.clump_id.reshape((-1, N))
         w0 = state.q.w.reshape((-1, N, 1))

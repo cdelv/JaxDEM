@@ -75,10 +75,12 @@ def _quat_from_x_to_2d(d: jax.Array) -> jax.Array:
 def _make_q_base_2d(angle_base: float | jax.Array) -> Quaternion:
     """Tracer body-frame orientation parametrized by a single rotation angle."""
     angle = jnp.asarray(angle_base, dtype=float)
-    probe_dir = jnp.stack([jnp.cos(angle), jnp.sin(angle)], axis=-1)
-    q_fwd_raw = _quat_from_x_to_2d(-probe_dir)
-    q_fwd = Quaternion(w=q_fwd_raw[..., 0:1], xyz=q_fwd_raw[..., 1:4])
-    return Quaternion.inv(q_fwd)
+    half = 0.5 * jnp.arctan2(-jnp.sin(angle), -jnp.cos(angle))
+    zero = jnp.zeros_like(half)
+    return Quaternion(
+        w=jnp.cos(half)[..., None],
+        xyz=jnp.stack([zero, zero, -jnp.sin(half)], axis=-1),
+    )
 
 
 def _make_q_base_3d(facing_dir: jax.Array, roll: float | jax.Array) -> Quaternion:
@@ -93,8 +95,9 @@ def _make_q_base_3d(facing_dir: jax.Array, roll: float | jax.Array) -> Quaternio
     ranges over ``S^2 x [0, 2 pi)`` (with the usual two-fold cover).
     """
     q_fwd_raw = _quat_from_x_to_3d(-facing_dir)
-    q_fwd = Quaternion(w=q_fwd_raw[..., 0:1], xyz=q_fwd_raw[..., 1:4])
-    q_facing = Quaternion.inv(q_fwd)
+    q_facing = Quaternion.conj(
+        Quaternion(w=q_fwd_raw[..., 0:1], xyz=q_fwd_raw[..., 1:4])
+    )
 
     roll = jnp.asarray(roll, dtype=float)
     half = roll / 2
@@ -353,8 +356,8 @@ def _measure_probe(
 
     # Every sphere in a clump shares pos_c = rigid-body COM, so picking any
     # sphere belonging to each clump yields the COM without any averaging.
-    com_central = state.pos_c[jnp.argmax(central_mask)]
-    com_tracer = state.pos_c[jnp.argmax(tracer_mask)]
+    com_central = state.pos_c[central_idx[0]]
+    com_tracer = state.pos_c[tracer_idx[0]]
     r_ij = com_central - com_tracer
     separation = norm(r_ij)
     direction = r_ij / separation
@@ -370,7 +373,7 @@ def _measure_probe(
     # branches keeps the gradient safe under jit/vmap.
     contact = jnp.isfinite(contact_separation) & (force_n_mag > 0.0)
     safe_force_n = jnp.where(contact, force_n_mag, 1.0)
-    mu = jnp.where(contact, jnp.abs(force_t_mag / safe_force_n), jnp.nan)
+    mu = jnp.where(contact, force_t_mag / safe_force_n, jnp.nan)
     separation = jnp.where(contact, separation, jnp.nan)
 
     # Active asperity counts: a vertex sphere with at least one
@@ -826,86 +829,39 @@ def compute_surface_properties(
     # the composed (q_dir @ q_base) orientation actually applied to the
     # tracer at the resolved configuration.
     central_position = np.asarray(system.domain.box_size) / 2.0
-    mu_grid: Any
-    sep_grid: Any
-    n_central_grid: Any
-    n_tracer_grid: Any
-    central_core_grid: Any
-    tracer_core_grid: Any
-    tracer_quat_grid: Any
-    mu_asperity_grid: Any
-    if dim == 3:
-        mu_grid = mu_flat.reshape(n_points, n_orientations, n_rolls)
-        sep_grid = sep_flat.reshape(n_points, n_orientations, n_rolls)
-        n_central_grid = n_central_flat.reshape(n_points, n_orientations, n_rolls)
-        n_tracer_grid = n_tracer_flat.reshape(n_points, n_orientations, n_rolls)
-        central_core_grid = central_core_flat.reshape(n_points, n_orientations, n_rolls)
-        tracer_core_grid = tracer_core_flat.reshape(n_points, n_orientations, n_rolls)
-        mu_asperity_grid = mu_asperity_flat.reshape(
-            n_points, n_orientations, n_rolls, n_central_spheres
-        )
-        tracer_quat_grid = np.asarray(q_grid).reshape(
-            n_points, n_orientations, n_rolls, 4
-        )
-
-        theta_surface = np.arccos(np.asarray(approach_dirs[:, 2]))
-        phi_surface = np.arctan2(
-            np.asarray(approach_dirs[:, 1]), np.asarray(approach_dirs[:, 0])
-        )
-        facings_np = np.asarray(facings)
-        facing_theta = np.arccos(facings_np[:, 2])
-        facing_phi = np.arctan2(facings_np[:, 1], facings_np[:, 0])
-        return dict(
-            mu=mu_grid,
-            mu_asperity=mu_asperity_grid,
-            separation=sep_grid,
-            n_central_contacts=n_central_grid,
-            n_tracer_contacts=n_tracer_grid,
-            central_core_contact=central_core_grid,
-            tracer_core_contact=tracer_core_grid,
-            tracer_quaternions=tracer_quat_grid,
-            central_position=central_position,
-            approach_directions=np.asarray(approach_dirs),
-            theta_surface=theta_surface,
-            phi_surface=phi_surface,
-            tracer_facings=facings_np,
-            tracer_facing_theta=facing_theta,
-            tracer_facing_phi=facing_phi,
-            tracer_rolls=np.asarray(rolls),
-            target_overlap=float(target_overlap),
-            dim=dim,
-            sampling=sampling,
-            seed=(seed if sampling == "random" else None),
-        )
-
-    mu_grid = mu_flat.reshape(n_points, n_orientations)
-    sep_grid = sep_flat.reshape(n_points, n_orientations)
-    n_central_grid = n_central_flat.reshape(n_points, n_orientations)
-    n_tracer_grid = n_tracer_flat.reshape(n_points, n_orientations)
-    central_core_grid = central_core_flat.reshape(n_points, n_orientations)
-    tracer_core_grid = tracer_core_flat.reshape(n_points, n_orientations)
-    mu_asperity_grid = mu_asperity_flat.reshape(
-        n_points, n_orientations, n_central_spheres
+    grid_shape: tuple[int, ...] = (
+        (n_points, n_orientations, n_rolls) if dim == 3 else (n_points, n_orientations)
     )
-    tracer_quat_grid = np.asarray(q_grid).reshape(n_points, n_orientations, 4)
-    angle_surface = np.arctan2(
-        np.asarray(approach_dirs[:, 1]), np.asarray(approach_dirs[:, 0])
-    )
-    return dict(
-        mu=mu_grid,
-        mu_asperity=mu_asperity_grid,
-        separation=sep_grid,
-        n_central_contacts=n_central_grid,
-        n_tracer_contacts=n_tracer_grid,
-        central_core_contact=central_core_grid,
-        tracer_core_contact=tracer_core_grid,
-        tracer_quaternions=tracer_quat_grid,
+    approach_np = np.asarray(approach_dirs)
+    result: dict[str, Any] = dict(
+        mu=mu_flat.reshape(grid_shape),
+        mu_asperity=mu_asperity_flat.reshape(*grid_shape, n_central_spheres),
+        separation=sep_flat.reshape(grid_shape),
+        n_central_contacts=n_central_flat.reshape(grid_shape),
+        n_tracer_contacts=n_tracer_flat.reshape(grid_shape),
+        central_core_contact=central_core_flat.reshape(grid_shape),
+        tracer_core_contact=tracer_core_flat.reshape(grid_shape),
+        tracer_quaternions=np.asarray(q_grid).reshape(*grid_shape, 4),
         central_position=central_position,
-        approach_directions=np.asarray(approach_dirs),
-        angle_surface=angle_surface,
-        tracer_angles=np.asarray(angles),
+        approach_directions=approach_np,
         target_overlap=float(target_overlap),
         dim=dim,
         sampling=sampling,
         seed=(seed if sampling == "random" else None),
     )
+    if dim == 3:
+        facings_np = np.asarray(facings)
+        result.update(
+            theta_surface=np.arccos(approach_np[:, 2]),
+            phi_surface=np.arctan2(approach_np[:, 1], approach_np[:, 0]),
+            tracer_facings=facings_np,
+            tracer_facing_theta=np.arccos(facings_np[:, 2]),
+            tracer_facing_phi=np.arctan2(facings_np[:, 1], facings_np[:, 0]),
+            tracer_rolls=np.asarray(rolls),
+        )
+    else:
+        result.update(
+            angle_surface=np.arctan2(approach_np[:, 1], approach_np[:, 0]),
+            tracer_angles=np.asarray(angles),
+        )
+    return result

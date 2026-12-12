@@ -336,6 +336,37 @@ class LagBinsExact(BinSpec):
                 p += 1
 
 
+def _prepare_lag_grid(
+    T: int,
+    dt_min: int | None,
+    dt_max: int | None,
+    timestep: np.ndarray | None,
+    *,
+    clamp: bool,
+) -> tuple[np.ndarray, int, int, int]:
+    """Resolve timestep array, lag bounds, and base GCD step for lag bin specs."""
+    # TODO: Review raw labels before this cast; fractional values are
+    # truncated before BinSpec can validate their dtype.
+    ts = (
+        np.arange(T, dtype=int)
+        if timestep is None
+        else np.asarray(timestep, dtype=int)
+    )
+    max_tau = int(ts[-1] - ts[0]) if T > 0 else 0
+    if max_tau < 1:
+        raise ValueError("Insufficient time range for lag bins")
+    lo = 1 if dt_min is None else int(dt_min)
+    hi = max_tau if dt_max is None else int(dt_max)
+    if clamp:
+        lo = max(1, lo)
+        hi = min(hi, max_tau)
+    elif not (1 <= lo <= hi <= max_tau):
+        raise ValueError("Invalid tau range for LagBinsLinear")
+    diffs = np.diff(ts).astype(int)
+    u = int(np.gcd.reduce(diffs)) if diffs.size > 0 else 1
+    return ts, lo, hi, max(1, u)
+
+
 class LagBinsLinear(LagBinsExact):
     """Linearly spaced lag bins between [dt_min, dt_max] on the timestep grid."""
 
@@ -352,38 +383,16 @@ class LagBinsLinear(LagBinsExact):
         seed: int = 0,
         timestep: np.ndarray | None = None,
     ):
-        # TODO: Review raw labels before this cast; fractional values are
-        # truncated before BinSpec can validate their dtype.
-        ts = (
-            np.arange(T, dtype=int)
-            if timestep is None
-            else np.asarray(timestep, dtype=int)
-        )
-        max_tau = int(ts[-1] - ts[0]) if T > 0 else 0
-        if dt_min is None:
-            dt_min = 1
-        if dt_max is None:
-            dt_max = max_tau
-        if max_tau < 1:
-            raise ValueError("Insufficient time range for lag bins")
-        if not (1 <= int(dt_min) <= int(dt_max) <= max_tau):
-            raise ValueError("Invalid tau range for LagBinsLinear")
+        ts, lo, hi, _ = _prepare_lag_grid(T, dt_min, dt_max, timestep, clamp=False)
         if step <= 0:
             raise ValueError("step must be positive")
 
-        dts = np.arange(int(dt_min), int(dt_max) + 1, int(step), dtype=int)
+        dts = np.arange(lo, hi + 1, int(step), dtype=int)
         if num_points is not None:
             m = int(num_points)
             if m <= 0:
                 raise ValueError("num_points must be positive if provided")
-            n = int(dts.size)
-            if m < n:
-                if m == 1:
-                    dts = dts[[0]]
-                else:
-                    ks = np.arange(m, dtype=float)
-                    idx = np.floor(ks * (n - 1) / (m - 1)).astype(int)
-                    dts = dts[idx]
+            dts = dts[_deterministic_subset(int(dts.size), m, method="stride")]
 
         super().__init__(T, dts, cap=cap, sample=sample, seed=seed, timestep=ts)
 
@@ -439,37 +448,17 @@ class LagBinsLog(LagBinsExact):
         seed: int = 0,
         timestep: np.ndarray | None = None,
     ):
-        # TODO: Review raw labels before this cast; fractional values are
-        # truncated before BinSpec can validate their dtype.
-        ts = (
-            np.arange(T, dtype=int)
-            if timestep is None
-            else np.asarray(timestep, dtype=int)
-        )
-        max_tau = int(ts[-1] - ts[0]) if T > 0 else 0
-        if max_tau < 1:
-            raise ValueError("Insufficient time range for lag bins")
-        if dt_min is None:
-            dt_min = 1
-        if dt_max is None:
-            dt_max = max_tau
-        dt_min = max(1, int(dt_min))
-        dt_max = min(int(dt_max), max_tau)
-
-        diffs = np.diff(ts).astype(int)
-        u = int(np.gcd.reduce(diffs)) if diffs.size > 0 else 1
-        if u <= 0:
-            u = 1
-
-        m_min = int(np.ceil(dt_min / u))
-        m_max = int(np.floor(dt_max / u))
+        ts, lo, hi, u = _prepare_lag_grid(T, dt_min, dt_max, timestep, clamp=True)
+        m_min = int(np.ceil(lo / u))
+        m_max = int(np.floor(hi / u))
         if m_max < m_min:
             raise ValueError("No realizable integer lags in the requested range")
 
         if num_bins is None and num_per_decade is None:
             # Simple default: ~10 bins per decade of m
-            span = max(1, int(np.ceil(10 * np.log10(max(1, m_max) / max(1, m_min)))))
-            num_bins = span
+            num_bins = max(
+                1, int(np.ceil(10 * np.log10(max(1, m_max) / max(1, m_min))))
+            )
 
         if num_bins is not None:
             xs = np.logspace(np.log10(m_min), np.log10(m_max), int(num_bins))
@@ -490,8 +479,7 @@ class LagBinsLog(LagBinsExact):
                 m_list.append(np.rint(xs).astype(int))
             m_vals = np.concatenate(m_list) if m_list else np.array([], dtype=int)
 
-        m_vals = m_vals[(m_vals >= m_min) & (m_vals <= m_max)]
-        m_vals = np.unique(m_vals)
+        m_vals = np.unique(m_vals[(m_vals >= m_min) & (m_vals <= m_max)])
         if m_vals.size == 0:
             raise ValueError("No valid log-spaced lags produced; adjust parameters")
 
@@ -549,34 +537,14 @@ class LagBinsPseudoLog(LagBinsExact):
         seed: int = 0,
         timestep: np.ndarray | None = None,
     ):
-        # TODO: Review raw labels before this cast; fractional values are
-        # truncated before BinSpec can validate their dtype.
-        ts = (
-            np.arange(T, dtype=int)
-            if timestep is None
-            else np.asarray(timestep, dtype=int)
-        )
-        max_tau = int(ts[-1] - ts[0]) if T > 0 else 0
-        if max_tau < 1:
-            raise ValueError("Insufficient time range for lag bins")
-        if dt_min is None:
-            dt_min = 1
-        if dt_max is None:
-            dt_max = max_tau
-        dt_min = max(1, int(dt_min))
-        dt_max = min(int(dt_max), max_tau)
+        ts, lo, hi, u = _prepare_lag_grid(T, dt_min, dt_max, timestep, clamp=True)
 
         digits = tuple(sorted({int(d) for d in digits if int(d) > 0}))
         if not digits:
             raise ValueError("digits must contain at least one positive integer")
 
-        diffs = np.diff(ts).astype(int)
-        u = int(np.gcd.reduce(diffs)) if diffs.size > 0 else 1
-        if u <= 0:
-            u = 1
-
-        m_min = int(np.ceil(dt_min / u))
-        m_max = int(np.floor(dt_max / u))
+        m_min = int(np.ceil(lo / u))
+        m_max = int(np.floor(hi / u))
         if m_max < m_min:
             raise ValueError("No realizable integer lags in the requested range")
 

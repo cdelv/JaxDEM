@@ -573,7 +573,7 @@ def _prune_rattlers(
     while np.any(active):
         keep = active[group_i] & active[group_j]
         counts = np.bincount(group_i[keep], minlength=len(group_ids))
-        remove = active & ((counts < zc) | (counts == 0))
+        remove = active & (counts < max(zc, 1))
         if check_rank:
             for group in np.flatnonzero(active & ~remove):
                 indices = order[starts[group] : starts[group + 1]]
@@ -791,10 +791,9 @@ def remove_rattlers(
     # preserved, while the per-particle external_force / external_torque
     # buffers are resized to the new state.
     fm = system.force_manager
-    fm_entries = [
-        (fm.force_functions[i], fm.energy_functions[i], fm.is_com_force[i])
-        for i in range(len(fm.force_functions))
-    ]
+    fm_entries = list(
+        zip(fm.force_functions, fm.energy_functions, fm.is_com_force, strict=True)
+    )
     new_force_manager = ForceManager.create(
         state_shape=new_state.shape,
         gravity=fm.gravity,

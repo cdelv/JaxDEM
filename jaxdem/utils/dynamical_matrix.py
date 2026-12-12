@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ._pair_candidates import _analysis_search_radii, _collect_pair_candidates
-from .linalg import cross, norm2
+from .linalg import cross_3X3D_1X2D, norm2
 
 if TYPE_CHECKING:
     from ..state import State
@@ -69,11 +69,8 @@ def _rotation_perturbation(omega: jax.Array, p_lab: jax.Array) -> jax.Array:
 
     The second-order expansion is exact for the Hessian at ``omega = 0``.
     """
-    if p_lab.shape[-1] == 2:
-        w = omega[0]
-        return w * jnp.stack([-p_lab[1], p_lab[0]]) - 0.5 * w**2 * p_lab
-    first = cross(omega, p_lab)
-    return first + 0.5 * cross(omega, first)
+    first = cross_3X3D_1X2D(omega, p_lab)
+    return first + 0.5 * cross_3X3D_1X2D(omega, first)
 
 
 def _pair_hessian_block(

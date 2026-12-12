@@ -109,10 +109,7 @@ def angle_x(v1: jax.Array) -> jax.Array:
     Calculates the unsigned angle of a vector :math:`\vec{v}_1` relative to the positive x-axis :math:`(1, 0, \dots)`:
 
     .. math::
-        \hat{v}_1 &= \text{unit}(\vec{v}_1) \\
-        y &= \sqrt{2(1 - \hat{v}_{1,x})} \\
-        x &= \sqrt{2(1 + \hat{v}_{1,x})} \\
-        \theta &= 2 \cdot \text{atan2}(y, x)
+        \theta = \text{atan2}\!\left(\|\vec{v}_{1,1:}\|,\; v_{1,x}\right)
 
     Parameters
     ----------
@@ -124,10 +121,7 @@ def angle_x(v1: jax.Array) -> jax.Array:
     jax.Array
         Unsigned angle in radians.
     """
-    v1 = unit(v1)
-    return 2.0 * jnp.atan2(
-        jnp.sqrt(2.0 - 2.0 * v1[..., 0]), jnp.sqrt(2.0 + 2.0 * v1[..., 0])
-    )
+    return jnp.atan2(norm(v1[..., 1:]), v1[..., 0])
 
 
 __all__ = ["angle", "angle_x", "signed_angle", "signed_angle_x"]

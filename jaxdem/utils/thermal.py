@@ -338,7 +338,8 @@ def compute_temperature(
         ke += jnp.sum(
             compute_rotational_kinetic_energy_per_particle(state) * free, axis=-1
         )
-    return jnp.where(n_dof > 0, 2 * ke / (k_B * n_dof), 0.0)
+    safe_dof = jnp.where(n_dof > 0, n_dof, 1)
+    return jnp.where(n_dof > 0, 2 * ke / (k_B * safe_dof), 0.0)
 
 
 def _validate_temperature(state: State, target_temperature: float, k_B: float) -> None:
