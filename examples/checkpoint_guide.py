@@ -12,6 +12,8 @@ Save and restore full simulation state using ``JaxDEM[io]``:
 - :py:class:`~jaxdem.writers.h5_writer.H5Writer` / :py:func:`~jaxdem.utils.h5.load`
   — self-contained single-file HDF5 snapshots for archiving or sharing across
   tools.
+
+For reinforcement-learning trainers, see :doc:`trainer_checkpoint_guide`.
 """
 
 import tempfile

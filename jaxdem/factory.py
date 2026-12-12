@@ -30,6 +30,34 @@ def _normalize_key(key: str) -> str:
     return key.replace(" ", "").replace("_", "").replace("-", "").lower()
 
 
+def _to_tuples(value: Any) -> Any:
+    """Convert nested lists to tuples."""
+    return tuple(_to_tuples(v) for v in value) if isinstance(value, list) else value
+
+
+def _is_tuple_annotation(ann: Any) -> bool:
+    """Return whether a parameter annotation expects a tuple (or Optional tuple)."""
+    import re
+    import types
+    import typing
+    from typing import get_args, get_origin
+
+    if isinstance(ann, str):
+        parts = [p.strip() for p in ann.split("|")]
+        for part in parts:
+            if part.startswith(("Optional[", "typing.Optional[")) and part.endswith(
+                "]"
+            ):
+                part = part[part.index("[") + 1 : -1].strip()
+            if re.match(r"^(?:typing\.)?[Tt]uple(?:\[|$)", part):
+                return True
+        return False
+    origin = get_origin(ann)
+    if origin in (typing.Union, types.UnionType):
+        return any(_is_tuple_annotation(arg) for arg in get_args(ann))
+    return ann is tuple or origin is tuple
+
+
 @partial(
     jax.tree_util.register_dataclass, drop_fields=["_registry", "__registry_name__"]
 )
@@ -234,9 +262,14 @@ class Factory(ABC):
         return data
 
     @classmethod
+    def registered_class(cls: type[RootT], key: str) -> type[RootT] | None:
+        """Look up a registered subclass by key, or return ``None``."""
+        return cast(type[RootT] | None, cls._registry.get(_normalize_key(key)))
+
+    @classmethod
     def accepts_kwarg(cls, key: str, param: str) -> bool:
         """Return whether the registered component's ``Create`` accepts ``param``."""
-        sub_cls = cls._registry.get(_normalize_key(key))
+        sub_cls = cls.registered_class(key)
         create_fn = getattr(sub_cls, "Create", None)
         return create_fn is not None and param in signature(create_fn).parameters
 
@@ -454,6 +487,15 @@ class Factory(ABC):
                 kw[p] = [target_cls._deserialize_component(x) for x in val]
             else:
                 kw[p] = cls._deserialize_kws(val)
+            # Checkpoint metadata is JSON, which stores sequences as lists.
+            # Return the tuples the constructor declares, so that a restored
+            # component has the pytree structure of the saved one.
+            if (
+                param is not None
+                and param.annotation is not param.empty
+                and _is_tuple_annotation(param.annotation)
+            ):
+                kw[p] = _to_tuples(kw[p])
 
         # Unpack nested Factory objects/dicts into _type and _kw arguments if the signature expects them
         for p in list(kw.keys()):
