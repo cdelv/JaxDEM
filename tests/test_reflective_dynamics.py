@@ -98,3 +98,48 @@ def test_rigid_wall_impulse_transfers_translation_into_rotation(restitution):
     np.testing.assert_allclose(vx - 0.5 * omega, restitution)
     kinetic = vx**2 + 0.25 * omega**2
     np.testing.assert_allclose(kinetic, 1 - 0.5 * (1 - restitution**2))
+
+
+@pytest.mark.parametrize("domain", ["reflect", "reflectsphere"])
+@pytest.mark.parametrize("with_clump", [False, True])
+def test_corner_collision_uses_one_collision_time_per_wall(domain, with_clump):
+    if with_clump and domain == "reflectsphere":
+        pytest.skip("reflectsphere supports sphere-only states")
+    # A sphere under constant acceleration crosses two walls in one step.
+    # Each wall is an independent 1D bounce: the sphere reaches the wall at
+    # 0.1 with velocity v_wall, then moves for the remaining time tau.
+    restitution, wall = 0.5, 0.1
+    v_wall = np.array([-1.0, -2.0])
+    tau = np.array([0.75, 0.25])
+    acc = np.array([-0.4, 0.8])
+    pos = wall + v_wall * tau + 0.5 * acc * tau**2
+    vel = v_wall + acc * tau
+    expected_pos = wall - restitution * v_wall * tau + 0.5 * acc * tau**2
+    expected_vel = -restitution * v_wall + acc * tau
+    if with_clump:
+        # A clump far from the walls sends the sphere through the clump branch.
+        state = jd.State.create(
+            pos=jnp.array([pos, [2.0, 2.0], [2.0, 2.0]]),
+            pos_p=jnp.array([[0.0, 0.0], [-0.2, 0.0], [0.2, 0.0]]),
+            clump_id=jnp.array([0, 1, 1]),
+            vel=jnp.array([vel, [0.0, 0.0], [0.0, 0.0]]),
+            rad=jnp.full(3, 0.1),
+        )
+    else:
+        state = jd.State.create(
+            pos=jnp.array([pos]), vel=jnp.array([vel]), rad=jnp.array([0.1])
+        )
+    state.force = state.force.at[0].set(state.mass[0] * acc)
+    system = jd.System.create(
+        state=state,
+        dt=1.0,
+        collider_type="",
+        domain_type=domain,
+        domain_kw={
+            "box_size": jnp.array([4.0, 4.0]),
+            "restitution_coefficient": restitution,
+        },
+    )
+    reflected, _ = system.domain.apply(state, system)
+    np.testing.assert_allclose(reflected.pos[0], expected_pos, atol=1e-6)
+    np.testing.assert_allclose(reflected.vel[0], expected_vel, atol=1e-6)

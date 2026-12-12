@@ -124,8 +124,8 @@ class ReflectDomain(Domain):
         The shared Verlet-consistent solver
         :func:`jaxdem.domains._toc.verlet_collision_fraction` (also used by
         :class:`ReflectSphereDomain <jaxdem.domains.reflect_sphere.ReflectSphereDomain>`) computes the collision time fraction
-        :math:`\alpha \in [0, 1]` per clump at the contact point. Before the
-        impulse, the method reconstructs the contact-point velocity and
+        :math:`\alpha \in [0, 1]` per clump and per wall axis at the contact
+        point. Before the impulse, the method reconstructs the contact-point velocity and
         angular velocity at the moment of collision as
         :math:`v_{col} = v + (\alpha - 1) \Delta t\, a`. It then integrates
         the post-impulse velocity change over the remaining
@@ -310,22 +310,20 @@ class ReflectDomain(Domain):
             alpha = verlet_collision_fraction(
                 v_contact_step, acc_contact, delta, wall_sign, system.dt
             )
-            alpha_min_dim = jnp.min(
-                jnp.where(active_mask > 0, alpha, 1.0), axis=-1, keepdims=True
-            )
+            # A wall impulse acts along its own axis only, so each axis keeps
+            # its own collision time.
+            alpha = jnp.where(active_mask > 0, alpha, 1.0)
             if is_clumped:
                 active_cid = jnp.where(
                     jnp.any(active_mask > 0.0, axis=-1), state.clump_id, state.N
                 )
                 alpha_clump = jnp.minimum(
                     1.0,
-                    jax.ops.segment_min(
-                        alpha_min_dim, active_cid, num_segments=state.N
-                    ),
+                    jax.ops.segment_min(alpha, active_cid, num_segments=state.N),
                 )
                 alpha_clump_flat = alpha_clump[state.clump_id]
             else:
-                alpha_clump_flat = alpha_min_dim
+                alpha_clump_flat = alpha
 
             dt_factor = (alpha_clump_flat - 1.0) * system.dt
             v_contact = v_contact_step + dt_factor * acc_contact
@@ -390,7 +388,12 @@ class ReflectDomain(Domain):
             vel_out = state.vel + dv_flat
             ang_vel_out = state.ang_vel + d_omega_net_flat
             dt_remaining = (1.0 - alpha_clump_flat) * system.dt
-            delta_theta = d_omega_net_flat * dt_remaining
+            # ponytail: the rotation uses the earliest wall of the body. It is
+            # exact for spheres (no wall torque); weight each axis' torque by its
+            # own remaining time if clumps in corners need more accuracy.
+            delta_theta = d_omega_net_flat * jnp.max(
+                dt_remaining, axis=-1, keepdims=True
+            )
             if state.dim == 2:
                 delta_theta = jnp.concatenate(
                     [
