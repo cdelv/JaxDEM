@@ -73,7 +73,8 @@ def test_facet_rigid_vs_deformable(dim):
         rtol=1e-6,
         atol=tol,
     )
-    lever = nearest - np.mean(np.asarray(vertices), axis=0)
+    # The center of mass is that of the facet grown by its thickness.
+    lever = nearest - np.asarray(state.pos_c[0])
     if dim == 2:
         expected_torque = np.array(
             [lever[0] * (-expected_sphere_force[1]) - lever[1] * (-expected_sphere_force[0])]
