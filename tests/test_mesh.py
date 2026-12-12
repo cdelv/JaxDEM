@@ -25,9 +25,9 @@ def test_add_mesh_rigid_and_flexible():
         ]
     )
 
-    # Rigid filled mesh
+    # Rigid filled mesh. No thickness: the solid is the tetrahedron itself.
     state_rigid = jdem.State.add_mesh(
-        state, vertices, faces, thickness=0.1, rigid=True, filled=True, mass=4.0
+        state, vertices, faces, thickness=0.0, rigid=True, filled=True, mass=4.0
     )
 
     # Rigid hollow mesh

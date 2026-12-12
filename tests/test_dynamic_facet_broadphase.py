@@ -263,3 +263,36 @@ def test_periodic_shared_surface_matches_unwrapped_contacts_after_deformation(
         np.testing.assert_allclose(actual.force, expected_force, rtol=2e-5, atol=2e-3)
         np.testing.assert_allclose(actual_energy, expected_energy, rtol=2e-5, atol=2e-3)
         np.testing.assert_allclose(actual.force.sum(axis=0), 0.0, atol=2e-3)
+
+
+def test_stretching_facet_spends_skin_and_keeps_the_neighbor_list():
+    vertices = jnp.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    state = jd.State.add_facet(
+        jd.State.create(dim=3), vertices, thickness=0.1, rigid=False
+    )
+    state = jd.State.merge(
+        state, jd.State.create(pos=jnp.array([[0.3, 0.3, 0.25]]), rad=jnp.array([0.2]))
+    )
+    state = replace(state, vel=state.vel.at[1, 0].set(1.0))  # stretches the facet
+
+    def run(collider, **kwargs):
+        system = jd.System.create(
+            state=state,
+            dt=1e-3,
+            collider_type=collider,
+            collider_kw=kwargs,
+            force_model_type="sphere_facet_spring",
+        )
+        return jd.System.step(*jd.System.initialize(state, system), n=10)
+
+    reference, _ = run("naive")
+    actual, system = run("NeighborList", cutoff=0.2, skin=0.1, max_neighbors=state.N)
+    system.check_overflow()
+    np.testing.assert_allclose(actual.pos, reference.pos, rtol=1e-6, atol=1e-7)
+    # The reach of the facet grew by 0.01: that is inside the skin.
+    assert int(system.collider.n_build_times) == 1
+
+    # A change of reach larger than the skin asks for a new list.
+    thicker = replace(actual, rad=actual.rad.at[:3].add(0.06))
+    _, system = jd.System.evaluate_forces(thicker, system)
+    assert int(system.collider.n_build_times) == 2

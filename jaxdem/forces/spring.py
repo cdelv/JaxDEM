@@ -692,9 +692,10 @@ def _facet_facet_pair(
 ]:
     """Shared facet-facet pair kernel used by both ``force`` and ``energy``.
 
-    Returns ``(k, delta, is_contact, w, n, c_ff_1, thick_i, is_rigid)`` where
+    Returns ``(k, delta, is_contact, w, n, c_ff_1, thick_i, is_rigid_i)`` where
     ``delta`` is the (masked) overlap, ``w`` the partition-of-unity weight,
     ``n`` the contact normal and ``c_ff_1`` the contact point on facet ``i``.
+    ``is_rigid_i`` tells the caller to add the torque of facet ``i``.
     At zero separation, a deterministic facet normal supplies a reciprocal
     repulsive force. It is a contact convention, not the derivative of the
     unsigned-distance energy at an intersection. Positive-distance normals
@@ -729,14 +730,11 @@ def _facet_facet_pair(
         jnp.all(state.clump_id[idxs_j] == state.clump_id[idxs_j[..., 0:1]], axis=-1),
         True,
     )
-    is_rigid = is_rigid_i & is_rigid_j
-
+    # A rigid facet takes its whole load on its primary key, also against a
+    # flexible facet, so the search needs no other key of a rigid facet.
     compute_interaction = (
-        jnp.where(
-            is_rigid,
-            is_primary_i & is_primary_j,
-            True,
-        )
+        (is_primary_i | ~is_rigid_i)
+        & (is_primary_j | ~is_rigid_j)
         & is_facet_i
         & is_facet_j
         & (face_i != face_j)
@@ -831,9 +829,9 @@ def _facet_facet_pair(
         axis=-1,
     )[..., 0]
 
-    w = jnp.where(is_rigid, 1.0, w_vertex_i * w_vertex_j)
+    w = jnp.where(is_rigid_i, 1.0, w_vertex_i) * jnp.where(is_rigid_j, 1.0, w_vertex_j)
 
-    return k, delta, is_contact, w, n, c_ff_1, thick_i, is_rigid
+    return k, delta, is_contact, w, n, c_ff_1, thick_i, is_rigid_i
 
 
 @ForceModel.register("facet_facet_spring")
@@ -896,8 +894,8 @@ class FacetFacetSpringForce(ForceModel):
     def search_aabbs(
         self, state: State, system: System
     ) -> tuple[jax.Array, jax.Array] | None:
-        """Return tight per-facet AABBs (keeping all keys active for rigid-flexible pairs)."""
-        return facet_search_aabbs(state, system, rigid_primary_only=False)
+        """Return tight per-facet AABBs, omitting inactive non-primary rigid keys."""
+        return facet_search_aabbs(state, system, rigid_primary_only=True)
 
     @staticmethod
     @jax.jit(inline=True)

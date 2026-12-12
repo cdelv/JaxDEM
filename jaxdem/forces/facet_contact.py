@@ -285,6 +285,19 @@ def segment_segment_distance(
 
     c1 = p1 + d1 * s[..., None]
     c2 = p2 + d2 * t[..., None]
+    if d1.shape[-1] == 2:
+        # Crossing segments share one point. Rounding must not split it in two:
+        # the direction between the two parts would be noise.
+        t_val = (d1[..., 0] * r[..., 1] - d1[..., 1] * r[..., 0]) / safe_scale
+        t_val = t_val / safe_denom
+        crossing = (
+            (denom != 0.0)
+            & (s_val >= 0.0)
+            & (s_val <= 1.0)
+            & (t_val >= 0.0)
+            & (t_val <= 1.0)
+        )
+        c2 = jnp.where(crossing[..., None], c1, c2)
 
     coords1 = jnp.stack([1.0 - s, s], axis=-1)
     coords2 = jnp.stack([1.0 - t, t], axis=-1)

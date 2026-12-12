@@ -303,3 +303,22 @@ def test_intersecting_facets_follow_the_reciprocal_normal_convention():
     np.testing.assert_allclose(
         jdem.utils.compute_potential_energy(actual, system), 0.45, atol=2e-6
     )
+
+
+def test_crossing_segments_take_the_normal_of_the_first_segment():
+    # Not aligned with the axes: rounding puts the two closest points apart.
+    first = jnp.array([[-1.0, -0.3], [1.0, 0.4]])
+    second = jnp.array([[0.1, -1.0], [-0.2, 1.0]])
+    state = jdem.State.create(dim=2)
+    for vertices, thickness in [(first, 0.1), (second, 0.2)]:
+        state = jdem.State.add_facet(state, vertices, thickness=thickness)
+    table = jdem.MaterialTable.from_materials(
+        [jdem.Material.create("elastic", young=10.0, poisson=0.25, density=1.0)]
+    )
+    system = jdem.System.create(
+        state=state, mat_table=table, force_model_type="facet_facet_spring"
+    )
+    actual, _ = jdem.System.evaluate_forces(state, system)
+    along = (first[1] - first[0]) / jnp.linalg.norm(first[1] - first[0])
+    force = 3.0 * jnp.array([-along[1], along[0]])
+    np.testing.assert_allclose(actual.force, [force, force, -force, -force], atol=2e-6)

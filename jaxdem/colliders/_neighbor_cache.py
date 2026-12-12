@@ -1909,6 +1909,15 @@ def _rebuild_selected_vmap(
     return out, jax.tree.map(lambda _: True, out)
 
 
+def _skin_left(col: Any, cutoff: Any) -> Any:
+    """Skin that a change of reach since the last build has not spent.
+
+    A change of reach spends skin as travel does. A flexible facet changes its
+    reach at each step, so an exact comparison would build at each step.
+    """
+    return col.skin - jnp.abs(cutoff - col.physical_cutoff_snapshot)
+
+
 @dataclass(frozen=True, slots=True)
 class _CacheCheck:
     """Shared cache-validity predicates for rebuild, fused step, and deferred checks."""
@@ -1935,7 +1944,7 @@ class _CacheCheck:
             & (
                 self.travel_displacement(col)
                 + domain.search_geometry_drift(col.metric_snapshot, col.old_pos)
-                > col.skin
+                > _skin_left(col, self.cutoff)
             ),
             lambda _: jnp.zeros_like(need_drift, dtype=bool),
             None,
@@ -1989,20 +1998,22 @@ def _inspect_cache(state: Any, system: Any, pos: Any, *, horizon: int) -> _Cache
     )
     cutoff = jnp.maximum(col.cutoff, 2 * max_search_rad)
     facet_id = _max_facet_id(state)
+    skin = _skin_left(col, cutoff)
 
     if horizon > 0:
         displacement = 2.0 * _motion_bound(state, system, pos, horizon)
-        skin_spent = displacement > col.skin
+        skin_spent = displacement > skin
     else:
         displacement = None
-        skin_spent = jnp.any(4.0 * norm2(pos - col.old_pos) > col.skin * col.skin)
+        skin_spent = (skin < 0.0) | jnp.any(
+            4.0 * norm2(pos - col.old_pos) > skin * skin
+        )
 
     rebuild = (
         skin_spent
         | (col.n_build_times == 0)
         | col.invalidated
         | jnp.any(metric[dim + 1 :] != col.metric_snapshot[dim + 1 :])
-        | (cutoff != col.physical_cutoff_snapshot)
         | (col.skin != col.skin_snapshot)
         | (facet_id != col.facet_id_snapshot)
     )
