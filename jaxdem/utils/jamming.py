@@ -1341,6 +1341,10 @@ def rollback_pe_band_jam(
     updated contact history. A trial above the band is discarded, the packing
     fraction increment is halved, and the next trial is regenerated from the
     unchanged lower state. A trial inside the band is accepted immediately.
+    After a lower state has been established, a finite trial whose minimization
+    exhausts ``max_steps`` is also discarded and retried with half the
+    packing-fraction increment. Nonfinite evaluations and search overflows
+    remain fatal.
 
     After a sub-threshold trial, multiply the current increment by
     ``increment_growth_factor`` up to the original
@@ -1399,10 +1403,12 @@ def rollback_pe_band_jam(
     Notes
     -----
     This is a one-sided continuation rather than a density bisection. It never
-    continues from an above-band state. Failed minimization, an initially
-    overcompressed state, numerical step exhaustion, or exhaustion of the
-    outer step budget returns ``result.converged=False``. The search supports
-    ``jax.jit`` and ``jax.vmap``.
+    continues from an above-band state. Once a converged lower state exists,
+    finite minimizer step exhaustion is treated like an overlarge continuation
+    increment: the trial is discarded and the increment is halved. An initial
+    minimization failure, a nonfinite evaluation, search overflow, numerical
+    step exhaustion, or exhaustion of the outer step budget returns
+    ``result.converged=False``. The search supports ``jax.jit`` and ``jax.vmap``.
     """
     if not math.isfinite(pe_band_factor) or pe_band_factor <= 1.0:
         raise ValueError("pe_band_factor must be finite and greater than one")
@@ -1528,17 +1534,22 @@ def _rollback_pe_band_jam(
         max_minimization_steps = jnp.maximum(max_minimization_steps, n_steps)
 
         valid = min_info.converged & jnp.isfinite(pe) & (pe >= 0.0)
+        retryable_exhaustion = (
+            (min_info.status == MAX_STEPS)
+            & min_info.finite
+            & jnp.isfinite(pe)
+            & (pe >= 0.0)
+            & (iteration > 0)
+            & (trial_phi > low_phi)
+        )
         below = valid & (pe <= pe_tol)
         accepted = valid & (pe > pe_tol) & (pe <= pe_hi)
+        overcompressed = valid & (pe > pe_hi)
         initial_overcompressed = valid & (iteration == 0) & ~below
-        status = jnp.where(
-            ~valid,
-            2,
-            jnp.where(
-                initial_overcompressed,
-                1,
-                jnp.where(accepted, 0, -1),
-            ),
+        status = jnp.select(
+            [retryable_exhaustion, ~valid, initial_overcompressed, accepted],
+            [-1, 2, 1, 0],
+            default=-1,
         )
 
         new_low_state, new_low_system = jax.lax.cond(
@@ -1551,13 +1562,17 @@ def _rollback_pe_band_jam(
             initial_increment, increment * increment_growth_factor
         )
         new_increment = jnp.where(
-            pe > pe_hi,
+            retryable_exhaustion | overcompressed,
             0.5 * increment,
             jnp.where(below, grown_increment, increment),
         )
         next_phi = new_low_phi + new_increment
-        exhausted = valid & (status == -1) & (next_phi == new_low_phi)
-        status = jnp.where(exhausted, 4, status)
+        exhausted = (status == -1) & (next_phi == new_low_phi)
+        status = jnp.where(
+            exhausted,
+            jnp.where(retryable_exhaustion, 2, 4),
+            status,
+        )
         done = (status != -1) | (iteration + 1 == n_jamming_steps)
 
         next_state, next_system = jax.lax.cond(

@@ -508,6 +508,57 @@ def test_rollback_halves_rejected_steps_with_optional_regrowth(
     ) == pytest.approx(float(phi_initial) + 0.15)
 
 
+def test_rollback_halves_increment_after_finite_step_exhaustion(monkeypatch):
+    state = jd.State.create(
+        pos=jnp.asarray([[0.0, 0.0], [2.0, 0.0]]), rad=jnp.asarray([0.2, 0.2])
+    )
+    system = jd.System.create(state=state, collider_type="naive")
+    phi_initial = jd.utils.compute_packing_fraction(state, system)
+    original = type(system).minimize
+
+    def staged_minimize(state, system, **kwargs):
+        result = original(state, system, **kwargs)
+        delta_phi = jd.utils.compute_packing_fraction(state, system) - phi_initial
+        exhausted = delta_phi > 0.100001
+        return replace(
+            result,
+            energy=jnp.where(delta_phi <= 0.0, 0.5, jnp.where(exhausted, 3.0, 1.5)),
+            reason=jnp.where(
+                exhausted,
+                int(TerminationReason.MAX_STEPS),
+                int(TerminationReason.FORCE_TORQUE_TOLERANCE),
+            ),
+            info=result.info._replace(
+                converged=~exhausted,
+                finite=jnp.asarray(True),
+                status=jnp.where(exhausted, MAX_STEPS, 0),
+            ),
+        )
+
+    rollback_pe_band_jam.clear_cache()
+    monkeypatch.setattr(type(system), "minimize", staticmethod(staged_minimize))
+    try:
+        result = rollback_pe_band_jam(
+            state,
+            system,
+            pe_tol=1.0,
+            pe_band_factor=2.0,
+            packing_fraction_increment=0.2,
+            n_jamming_steps=5,
+            verbose=False,
+            minimizer_kwargs={"max_steps": 1},
+        )
+    finally:
+        rollback_pe_band_jam.clear_cache()
+
+    assert result.converged
+    assert result.steps == 3
+    assert result.potential_energy == pytest.approx(1.5)
+    assert jd.utils.compute_packing_fraction(
+        result.jammed_state, result.jammed_system
+    ) == pytest.approx(float(phi_initial) + 0.1)
+
+
 def test_pressure_nan_is_not_accepted_as_target(monkeypatch):
     state = jd.State.create(
         pos=jnp.asarray([[0.0, 0.0], [2.0, 0.0]]), rad=jnp.asarray([0.2, 0.2])
