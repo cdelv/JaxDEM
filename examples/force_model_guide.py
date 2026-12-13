@@ -272,7 +272,7 @@ print("History active:", bool(jnp.any(history_system.collider.history != 0)))
 # * Neighbor-list rebuilds automatically remap surviving pairs. Pass
 #   ``reset_history=True`` to :py:func:`jaxdem.colliders.refresh_collider` only
 #   when particle identities or history layouts change.
-# * See :doc:`../auto_examples/integrator_guide` for ``history_update`` modes
+# * See :doc:`../auto_examples/integrator_guide` for how history advances
 #   during minimization, :doc:`../auto_examples/domain_guide` for affine shear
 #   and resize history transport, and :doc:`../auto_examples/custom_modules_guide`
 #   for writing custom force laws.

@@ -511,16 +511,13 @@ def test_advance_history_does_not_depend_on_dt_or_damping() -> None:
 
 
 @pytest.mark.parametrize(
-    "optimizer,parameterization,history_update",
+    "optimizer,parameterization",
     [
-        (jd.minimizers.fire, "elastic", "path"),
-        (jd.minimizers.fire, "coefficients", "endpoint"),
-        (jd.minimizers.damped_newtonian, "coefficients", "frozen"),
+        (jd.minimizers.fire, "elastic"),
+        (jd.minimizers.damped_newtonian, "coefficients"),
     ],
 )
-def test_force_minimizers_advance_contact_history(
-    optimizer, parameterization, history_update
-) -> None:
+def test_force_minimizers_advance_contact_history(optimizer, parameterization) -> None:
     state = jd.State.create(
         pos=jnp.array([[0.0, 0.0], [0.8, 0.0], [0.0, 0.85]]),
         rad=jnp.full(3, 0.5),
@@ -578,132 +575,34 @@ def test_force_minimizers_advance_contact_history(
         max_steps=1,
         force_tol=-1.0,
         torque_tol=-1.0,
-        history_update=history_update,
     )
 
     valid = result.system.collider.neighbor_list >= 0
     tangential = result.system.collider.history[valid, : state.dim]
     assert int(result.steps) == 1
-    # After one update, both advancing options take the same single step.
-    if history_update != "frozen":
-        pos = np.asarray(result.state.pos)
-        normal = pos[sources] - pos[targets]
-        normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
-        tangent = np.stack([-normal[:, 1], normal[:, 0]], axis=-1)
-        translation = np.asarray(result.state.pos_c - state.pos_c)
-        angle = 2 * np.arctan2(
-            np.asarray(result.state.q.xyz)[:, 2], np.asarray(result.state.q.w)[:, 0]
-        )
-        motion = translation[sources] - translation[targets]
-        motion -= (
-            np.asarray(state.rad)[sources] * angle[sources]
-            + np.asarray(state.rad)[targets] * angle[targets]
-        )[:, None] * tangent
-        expected = (
-            0.002 * tangent
-            + motion
-            - np.sum(motion * normal, axis=-1, keepdims=True) * normal
-        )
-        np.testing.assert_allclose(tangential, expected, rtol=2e-6, atol=1e-10)
-        np.testing.assert_allclose(
-            result.system.collider.history[valid, 2:], normal, atol=2e-6
-        )
-    else:
-        np.testing.assert_array_equal(result.system.collider.history, initial)
+    pos = np.asarray(result.state.pos)
+    normal = pos[sources] - pos[targets]
+    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+    tangent = np.stack([-normal[:, 1], normal[:, 0]], axis=-1)
+    translation = np.asarray(result.state.pos_c - state.pos_c)
+    angle = 2 * np.arctan2(
+        np.asarray(result.state.q.xyz)[:, 2], np.asarray(result.state.q.w)[:, 0]
+    )
+    motion = translation[sources] - translation[targets]
+    motion -= (
+        np.asarray(state.rad)[sources] * angle[sources]
+        + np.asarray(state.rad)[targets] * angle[targets]
+    )[:, None] * tangent
+    expected = (
+        0.002 * tangent
+        + motion
+        - np.sum(motion * normal, axis=-1, keepdims=True) * normal
+    )
+    np.testing.assert_allclose(tangential, expected, rtol=2e-6, atol=1e-10)
+    np.testing.assert_allclose(
+        result.system.collider.history[valid, 2:], normal, atol=2e-6
+    )
     assert bool(jnp.isfinite(result.energy))
-
-
-def _pair_history(collider, n: int) -> dict[tuple[int, int], np.ndarray]:
-    sources = np.repeat(np.arange(n), np.diff(np.asarray(collider.row_offsets)))
-    targets = np.asarray(collider.neighbor_list)[: len(sources)]
-    history = np.asarray(collider.history)[: len(sources)]
-    return {
-        (int(i), int(j)): history[k]
-        for k, (i, j) in enumerate(zip(sources, targets, strict=True))
-        if j >= 0
-    }
-
-
-def test_endpoint_history_update_is_one_step_from_the_initial_configuration() -> None:
-    optimizer = jd.minimizers.fire
-    state = jd.State.create(
-        pos=jnp.array([[0.0, 0.0], [0.8, 0.0], [0.0, 0.85]]),
-        rad=jnp.full(3, 0.5),
-        mass=jnp.ones(3),
-        fixed=jnp.array([False, True, True]),
-    )
-    material = jd.Material.create(
-        "cundallstrackparams",
-        density=1.0,
-        k_n=100.0,
-        k_t=20.0,
-        b_n=0.5,
-        b_t=0.25,
-        mu=10.0,
-    )
-    system = jd.System.create(
-        state=state,
-        dt=1.0e-3,
-        force_model=jd.forces.CundallStrackForce(parameterization="coefficients"),
-        mat_table=jd.MaterialTable.from_materials([material]),
-        collider_type="NeighborList",
-        collider_kw={
-            "max_neighbors": 2,
-            "cutoff": 1.0,
-            "secondary_collider_type": "naive",
-        },
-        minimizer=optimizer,
-        minimizer_kw={"dt": 3.0e-3},
-    )
-    _, system = jd.System.evaluate_forces(state, system)
-    col = system.collider
-    initial = np.asarray(col.history).copy()
-    sources = np.repeat(np.arange(state.N), np.diff(np.asarray(col.row_offsets)))
-    targets = np.asarray(col.neighbor_list)[: len(sources)]
-    normals = np.asarray(state.pos)[sources] - np.asarray(state.pos)[targets]
-    normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
-    initial[: len(sources), :2] = 0.02 * np.stack(
-        [-normals[:, 1], normals[:, 0]], axis=-1
-    )
-    initial[: len(sources), 2:] = normals
-    system = replace(system, collider=replace(col, history=jnp.asarray(initial)))
-
-    results = {
-        mode: system.minimize(
-            state,
-            system,
-            max_steps=40,
-            force_tol=-1.0,
-            torque_tol=-1.0,
-            history_update=mode,
-        )
-        for mode in ("path", "endpoint")
-    }
-    result = results["endpoint"]
-    expected_state, expected_system = jd.colliders.advance_history(
-        state, system, result.state, system
-    )
-
-    # The relaxation crosses several rebuilds while both contacts persist.
-    assert int(result.system.collider.n_build_times) > int(col.n_build_times) + 2
-    expected = _pair_history(expected_system.collider, state.N)
-    assert set(expected) == {(0, 1), (1, 0), (0, 2), (2, 0)}
-    assert all(np.abs(h[:2]).max() > 0.05 for h in expected.values())
-
-    actual = _pair_history(result.system.collider, state.N)
-    assert set(actual) == set(expected)
-    for pair, history in expected.items():
-        np.testing.assert_allclose(actual[pair], history, rtol=1e-6, atol=1e-8)
-    np.testing.assert_allclose(
-        result.state.force, expected_state.force, rtol=1e-6, atol=1e-8
-    )
-    np.testing.assert_allclose(
-        result.state.torque, expected_state.torque, rtol=1e-6, atol=1e-8
-    )
-
-    # Accumulating along the optimizer path rotates the spring step by step.
-    path = _pair_history(results["path"].system.collider, state.N)
-    assert max(np.abs(path[p] - expected[p]).max() for p in expected) > 1e-3
 
 
 def _scripted_history_optimizer(path, rotations):
@@ -777,8 +676,7 @@ def _history_regression_system(backend, separation, dim=2):
 
 
 @pytest.mark.parametrize("backend", ["naive", "NeighborList"])
-@pytest.mark.parametrize("history_update", ["endpoint", "path"])
-def test_endpoint_history_recovers_pair_that_left_the_trial_cache(backend, history_update):
+def test_history_forgets_contact_that_separates_during_relaxation(backend):
     from jaxdem.colliders._neighbor_cache import pair_sources
 
     state, system = _history_regression_system(backend, 0.8)
@@ -796,37 +694,30 @@ def test_endpoint_history_recovers_pair_that_left_the_trial_cache(backend, histo
         collider=replace(col, history=history),
         minimizer=_scripted_history_optimizer([[-1.0, 0.0], [1.0, 0.0]], [0.0, 0.0]),
     )
-    result = jd.minimize(
-        state, system, max_steps=2, force_tol=-1.0, torque_tol=-1.0,
-        history_update=history_update,
-    )
+    result = jd.minimize(state, system, max_steps=2, force_tol=-1.0, torque_tol=-1.0)
     if backend == "NeighborList":
         assert int(result.system.collider.n_build_times - col.n_build_times) == 2
     np.testing.assert_allclose(result.state.pos_c, state.pos_c, atol=1e-12)
     _, _, contacts = jd.forces.get_cundall_strack_contacts(result.state, result.system)
-    # A numerical excursion cannot erase initial history. Incremental history
-    # intentionally forgets the contact when the disks physically separate.
-    expected = 0.02 if history_update == "endpoint" else 0.0
-    np.testing.assert_allclose(
-        contacts.tangential_forces, [[0.0, -expected], [0.0, expected]], atol=1e-12
-    )
-    np.testing.assert_allclose(result.state.force[0, 1], -expected, atol=1e-12)
+    # The optimizer path is the loading path: the disks separate and touch
+    # again, so the returning contact starts with no tangential spring.
+    np.testing.assert_allclose(contacts.tangential_forces, 0.0, atol=1e-12)
+    np.testing.assert_allclose(result.state.force[0, 1], 0.0, atol=1e-12)
 
 
-@pytest.mark.parametrize(
-    "backend,dim,history_update",
-    [("naive", 2, "endpoint"), ("NeighborList", 3, "path")],
-)
-def test_quasistatic_new_contact_counts_only_rotation_after_touch(
-    backend, dim, history_update
-):
+def test_history_dependent_law_rejects_value_based_optimizer():
+    state, system = _history_regression_system("naive", 0.8)
+    system = replace(system, minimizer=jd.minimizers.conjugate_gradient())
+    with pytest.raises(ValueError, match="force-based optimizer"):
+        jd.minimize(state, system, max_steps=1)
+
+
+@pytest.mark.parametrize("backend,dim", [("naive", 2), ("NeighborList", 3)])
+def test_quasistatic_new_contact_counts_only_rotation_after_touch(backend, dim):
     state, system = _history_regression_system(backend, 1.2, dim)
     path = [[0.4] + [0.0] * (dim - 1)]
     system = replace(system, minimizer=_scripted_history_optimizer(path, [0.4]))
-    result = jd.minimize(
-        state, system, max_steps=1, force_tol=-1.0, torque_tol=-1.0,
-        history_update=history_update,
-    )
+    result = jd.minimize(state, system, max_steps=1, force_tol=-1.0, torque_tol=-1.0)
     _, _, contacts = jd.forces.get_cundall_strack_contacts(result.state, result.system)
     # First touch is halfway through the approach (1.2 -> 0.8). Of the 0.4
     # radians, only 0.2 occur in contact: |xi| = R * 0.2 = 0.1, with kt = 1.

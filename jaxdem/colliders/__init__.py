@@ -155,34 +155,6 @@ class Collider(Factory, ABC):
         """
         return system
 
-    def prepare_force(self, state: State, system: System) -> tuple[System, jax.Array]:
-        """Prepare pair caches without evaluating forces or advancing history.
-
-        Returns the prepared system and a boolean scalar that is true when the
-        preparation changed the pair layout, so history stored for the
-        previous layout must be transferred before it is used. Call this
-        before restoring history from a different configuration: cache
-        rebuilds must finish before history is mapped onto current pairs.
-        Colliders without a persistent pair cache need no preparation and
-        never change layout.
-        """
-        return system, jnp.asarray(False)
-
-    def transfer_history(
-        self, previous: Collider, history: jax.Array, state: State, system: System
-    ) -> jax.Array:
-        """Express ``history`` stored on ``previous``'s pairs in this collider's pairs.
-
-        The remap is unconditional; callers decide when the layout changed,
-        for example from :meth:`prepare_force`. ``previous`` may be an earlier
-        immutable collider snapshot, so a history array laid out for
-        ``previous`` can follow several rebuilds. Pairs that survive keep
-        their values; new pairs take the force law's initial history.
-        Colliders whose history layout never changes, such as dense or
-        stateless ones, return ``history`` unchanged.
-        """
-        return history
-
     @staticmethod
     @jax.jit(inline=True, static_argnames=("advance_history", "quasistatic"))
     def compute_force(
@@ -434,12 +406,12 @@ def advance_history(
     """Advance pair history for a change of configuration without time passing.
 
     The motion from ``(state_old, system_old)`` to ``(state_new, system_new)``
-    is expressed as velocities over ``system_new.dt``: body translation and
-    rotation increments divided by ``dt`` for the particles, and the domain's
-    image rates for moving periodic images. The force model is evaluated once
+    is handed to the force model as displacements: body translation and
+    rotation increments, and the domain's image displacements for moving
+    periodic images. They travel in the velocity fields with a unit time
+    step, so no physical time step enters. The force model is evaluated once
     at the new configuration with ``advance_history=True`` and
-    ``quasistatic=True``, so ``dt`` cancels exactly and no velocity-
-    dependent force acts.
+    ``quasistatic=True``, so no velocity-dependent force acts.
 
     Used by affine box deformation (:meth:`Domain.shear <jaxdem.domains.lees_edwards.LeesEdwardsDomain.shear>`,
     :meth:`Domain.resize <jaxdem.domains.Domain.resize>`) and by relaxation. Dynamics does not call it: the
@@ -447,8 +419,7 @@ def advance_history(
 
     This relies on the ``quasistatic`` contract of :meth:`ForceModel.force <jaxdem.forces.ForceModel.force>`:
     the law produces no velocity-dependent force, and its history update
-    depends on velocity only through ``velocity * dt``. A law that breaks
-    either rule gives a ``dt``-dependent result here.
+    depends on velocity only through ``velocity * dt``.
 
     Returns
     -------
@@ -465,14 +436,18 @@ def advance_history(
 
     if system_new.force_model.history_shape(state_new.dim) == (0,):
         return state_new, system_new
-    dt = system_new.dt
-    vel = (state_new.pos_c - state_old.pos_c) / dt
+    # A unit time step makes the velocity fields carry displacements directly.
+    unit_dt = jnp.ones_like(system_new.dt)
     rotvec = Quaternion.to_rotvec(state_new.q @ Quaternion.conj(state_old.q))
     if state_new.dim == 2:
         rotvec = rotvec[..., 2:]
-    moving_state = dataclasses.replace(state_new, vel=vel, ang_vel=rotvec / dt)
+    moving_state = dataclasses.replace(
+        state_new, vel=state_new.pos_c - state_old.pos_c, ang_vel=rotvec
+    )
     moving_system = dataclasses.replace(
-        system_new, domain=system_new.domain.rates_between(system_old.domain, dt)
+        system_new,
+        dt=unit_dt,
+        domain=system_new.domain.rates_between(system_old.domain, unit_dt),
     )
     moving_state, advanced = moving_system.collider.compute_force(
         moving_state, moving_system, advance_history=True, quasistatic=True

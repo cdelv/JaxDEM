@@ -22,7 +22,7 @@ from .integrators import LinearIntegrator, RotationIntegrator
 from .materials import Material, MaterialTable
 
 if TYPE_CHECKING:
-    from .minimizers import HistoryUpdate, MinimizationResult
+    from .minimizers import MinimizationResult
     from .state import State
 
 
@@ -1052,15 +1052,13 @@ class System:
         max_steps: int = 10000,
         force_tol: float = 1e-12,
         torque_tol: float | None = None,
-        history_update: HistoryUpdate = "frozen",
     ) -> MinimizationResult:
         """Relax until both free-body residual norms meet tolerance.
 
         Returns an iterable four-value result with ``reason`` and ``info``
         diagnostics. Energy is reported per constituent sphere for the physical
-        objective. Pair history is frozen by default; ``history_update``
-        selects ``"path"`` updates along the optimizer path or
-        ``"endpoint"`` updates as one step from the initial configuration.
+        objective. History-dependent force laws require a force-based
+        optimizer, and their pair history advances along the optimizer path.
         Residuals are mechanical forces and torques for force-based relaxation,
         or objective gradients for energies and targets differentiated by AD.
         See :func:`jaxdem.minimizers.minimize <jaxdem.minimizers.routines.minimize>` for convergence and optimizer
@@ -1074,7 +1072,6 @@ class System:
             max_steps=max_steps,
             force_tol=force_tol,
             torque_tol=torque_tol,
-            history_update=history_update,
         )
 
     def _serialize_force_functions(self) -> list[dict[str, Any]] | None:

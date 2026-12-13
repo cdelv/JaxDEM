@@ -10,14 +10,13 @@ import jax.numpy as jnp
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from enum import IntEnum
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..forces.force_manager import default_energy_func
 from ..utils.quaternion import Quaternion
 from ..utils.linalg import norm, norm2
 
 if TYPE_CHECKING:  # pragma: no cover
-    from ..colliders import Collider
     from ..state import BodyTopology, State
     from ..system import System
 
@@ -453,19 +452,13 @@ def _objective_energy_bwd(
 _objective_energy.defvjp(_objective_energy_fwd, _objective_energy_bwd)
 
 
-HistoryUpdate = Literal["frozen", "path", "endpoint"]
-HISTORY_UPDATES: tuple[HistoryUpdate, ...] = ("frozen", "path", "endpoint")
-
-
-@jax.jit(static_argnames=["max_steps", "history_update"])
+@jax.jit(static_argnames=["max_steps"])
 def minimize(
     state: State,
     system: System,
     max_steps: int = 10000,
     force_tol: float = 1e-12,
     torque_tol: float | None = None,
-    *,
-    history_update: HistoryUpdate = "frozen",
 ) -> MinimizationResult:
     """Minimize the configured objective over body positions and orientations.
 
@@ -487,24 +480,6 @@ def minimize(
         Absolute tolerance on the maximum Euclidean torque norm over free
         bodies. AD objectives use their world angular gradient instead.
         ``None`` uses the numerical value of ``force_tol``.
-    history_update : {"frozen", "path", "endpoint"}, optional
-        How accepted optimizer updates treat pair history. Stateless force
-        models ignore this option. Defaults to ``"frozen"``.
-
-        * ``"frozen"``: the stored history is used unchanged throughout.
-        * ``"path"``: each accepted update advances history from the
-          previous accepted configuration, so the optimizer trajectory acts
-          as a physical path and slip accumulates along it.
-        * ``"endpoint"``: each accepted update advances the initial history
-          in one step from the initial configuration to the accepted one.
-          The optimizer trajectory does not affect history, and the result
-          holds the history of a single quasistatic step from the initial to
-          the final configuration. Each body's net rotation over the whole
-          minimization must stay below pi, and this option is meant for
-          increments that do not rearrange the packing; pair it with a
-          finite ``max_steps`` and check ``converged`` (see Notes).
-
-        For every option, trial objective evaluations hold history fixed.
 
     Returns
     -------
@@ -517,9 +492,10 @@ def minimize(
     Raises
     ------
     ValueError
-        If no optimizer is configured, if ``history_update`` is not recognized,
-        or if the physical objective uses a managed force without a matching
-        energy function.
+        If no optimizer is configured, if the physical objective uses a
+        managed force without a matching energy function, or if a
+        history-dependent force law is minimized with an optimizer that
+        requires objective values.
 
     Notes
     -----
@@ -563,41 +539,19 @@ def minimize(
     :func:`~jaxdem.minimizers.fire` use it so each degree of freedom moves
     with its physical mass; other optimizers ignore it.
     Forces are always evaluated rate-independently: dashpots and other
-    velocity terms are off, so relaxation does not depend on ``dt``. Pair
-    history is frozen by default; existing spring memory still contributes to
-    force evaluation. Search rebuilds remap surviving pairs and initialize new
-    pairs. With ``history_update="path"``, history advances once per
-    accepted coordinate update, using configuration changes from the previous
-    accepted state. With ``history_update="endpoint"``, each accepted update
-    instead recomputes history from the initial history and the configuration
-    change from the initial state, so only the endpoints matter. Energy and
-    gradients are then evaluated with that updated history fixed. Line-search
-    trials never commit history, and the initial evaluation always holds
+    velocity terms are off, so relaxation does not depend on ``dt``.
+
+    History-dependent force laws, such as Cundall-Strack friction, have no
+    energy whose gradient is the contact force. They are relaxed by the
+    force-based optimizers only (``requires_value=False``, including FIRE and
+    damped Newtonian); a value-based optimizer raises ``ValueError``. Pair
+    history advances once per optimizer update, using the configuration
+    change from the previous iterate, so the optimizer trajectory acts as the
+    loading path and slip accumulates along it. The initial evaluation holds
     history fixed, so a minimization that converges without an update returns
-    the stored history unchanged.
-
-    With ``history_update="endpoint"``, the configuration change is measured over
-    the whole minimization rather than one update. Rotations enter through the
-    relative rotation vector between the initial and current orientation,
-    which is unique only for angles below pi. A body whose net rotation since
-    the start of the minimization reaches pi has its rotation increment
-    wrapped to the opposite direction, which silently corrupts its tangential
-    history. Use ``"path"`` when bodies can rotate by that much.
-    The endpoint update uses the same neighbor-list rebuild criterion as the
-    path update. The initial history is mapped into the current pair
-    layout when that layout changes and reused between rebuilds, so a pair
-    that leaves the cache during an optimizer excursion and returns recovers
-    its initial history.
-
-    The forces of the endpoint update are functions of the current configuration
-    only, with the history of the initial configuration held fixed, as in an
-    implicit contact increment. They are not the gradient of an energy, and
-    FIRE's descent heuristics assume one. When an increment rearranges the
-    packing (body displacements of the order of a radius), the residual can
-    plateau above tolerance while the configuration keeps drifting. Use a
-    finite ``max_steps``, check ``converged``, and prefer increments small
-    enough that no rearrangement occurs. Switching to ``"path"``
-    changes the history model and possibly the result.
+    the stored history unchanged. Search rebuilds remap surviving pairs and
+    initialize new pairs. A custom ``target_fn`` is differentiated with the
+    stored history fixed and does not advance it.
     """
     import optax  # type: ignore[import-untyped]
 
@@ -613,14 +567,12 @@ def minimize(
         and system.force_model.supports_analytical_energy_gradient
     )
     mechanical_residuals = force_only or analytical_gradient
-    if history_update not in HISTORY_UPDATES:
+    history_dependent = system.force_model.history_shape(state.dim) != (0,)
+    if history_dependent and system.target_fn is None and not force_only:
         raise ValueError(
-            f"history_update must be one of {HISTORY_UPDATES}, got {history_update!r}"
+            "History-dependent force laws have no energy to minimize. Relax "
+            "them with a force-based optimizer such as fire or damped_newtonian."
         )
-    history_relaxation = history_update != "frozen" and (
-        system.force_model.history_shape(state.dim) != (0,)
-    )
-    endpoint_update = history_relaxation and history_update == "endpoint"
     if system.target_fn is None and any(
         energy_fn is default_energy_func
         for energy_fn in system.force_manager.energy_functions
@@ -673,58 +625,21 @@ def minimize(
 
         return value_fn
 
-    def advance_forces(
-        anchor_state: State,
-        trial: State,
-        anchor_system: System,
-        origin: tuple[State, Collider] | None,
-        baseline: jax.Array | None,
-    ) -> tuple[State, System, jax.Array | None]:
-        """Advance from the previous iterate or the immutable initial snapshot.
-
-        ``baseline`` is the initial history expressed in the current pair
-        layout. It is remapped from the snapshot only when preparing the
-        trial changed that layout, so a pair that left the cache during an
-        optimizer excursion and returned recovers its initial history, and
-        unchanged layouts reuse the cached array.
-        """
-        if origin is None:
-            trial, evaluated = _advance_history_forces(
-                anchor_state, trial, anchor_system
-            )
-            return trial, evaluated, None
-        origin_state, origin_collider = origin
-        start, changed = anchor_system.collider.prepare_force(trial, anchor_system)
-        baseline = jax.lax.cond(
-            changed,
-            lambda _: start.collider.transfer_history(
-                origin_collider, cast(Any, origin_collider).history, trial, start
-            ),
-            lambda _: baseline,
-            None,
-        )
-        start = replace(
-            start, collider=replace(cast(Any, start.collider), history=baseline)
-        )
-        trial, evaluated = _advance_history_forces(origin_state, trial, start)
-        return trial, evaluated, baseline
-
     def eval_step(
         anchor_state: State,
         anchor_system: System,
         params: dict[str, jax.Array],
-        origin: tuple[State, Collider] | None,
-        baseline: jax.Array | None,
         *,
         advance: bool,
-    ) -> tuple[Any, dict[str, jax.Array], State, System, jax.Array | None]:
+    ) -> tuple[Any, dict[str, jax.Array], State, System]:
         if force_only:
             trial = _delta_params_to_state(
                 replace(anchor_state, q=reference_q), params, topology
             )
-            if history_relaxation and advance:
-                trial, evaluated, baseline = advance_forces(
-                    anchor_state, trial, anchor_system, origin, baseline
+            if history_dependent and advance:
+                # The previous iterate anchors this update's history advance.
+                trial, evaluated = _advance_history_forces(
+                    anchor_state, trial, anchor_system
                 )
             else:
                 trial, evaluated = _evaluate_readonly_forces(trial, anchor_system)
@@ -734,18 +649,11 @@ def minimize(
                     params["rotation"], -topology.gather_representatives(trial.torque)
                 ),
             }
-            return None, grads, trial, evaluated, baseline
-        if history_relaxation and advance:
-            trial = _delta_params_to_state(
-                replace(anchor_state, q=reference_q), params, topology
-            )
-            _, anchor_system, baseline = advance_forces(
-                anchor_state, trial, anchor_system, origin, baseline
-            )
+            return None, grads, trial, evaluated
         (pe, (trial, evaluated)), grads = jax.value_and_grad(
             make_value_fn(anchor_state, anchor_system), has_aux=True
         )(params)
-        return pe, grads, trial, evaluated, baseline
+        return pe, grads, trial, evaluated
 
     def diagnostics(
         current: State,
@@ -788,32 +696,16 @@ def minimize(
 
     params = _state_to_delta_params(state, topology)
     opt_state = system.minimizer.init(params)
-    pe, grads, state, system, _ = eval_step(
-        state, system, params, None, None, advance=False
-    )
-    # Capture after the read-only evaluation has built the initial pair cache.
-    # JAX arrays are immutable; later rebuilds cannot discard this snapshot.
-    # The baseline starts as the snapshot history itself: the layouts agree.
-    origin = (state, system.collider) if endpoint_update else None
-    baseline = cast(Any, system.collider).history if endpoint_update else None
-    carry = (
-        state,
-        system,
-        0,
-        pe,
-        params,
-        opt_state,
-        grads,
-        baseline,
-    )
+    pe, grads, state, system = eval_step(state, system, params, advance=False)
+    carry = (state, system, 0, pe, params, opt_state, grads)
 
     def condition(c: tuple[Any, ...]) -> jax.Array:
-        current, evaluated, steps, pe, params, _, grads, _ = c
+        current, evaluated, steps, pe, params, _, grads = c
         info = diagnostics(current, params, grads, pe, evaluated)
         return (steps < max_steps) & (info.status == MAX_STEPS)
 
     def step(c: tuple[Any, ...]) -> tuple[Any, ...]:
-        current, evaluated, steps, pe, params, opt_state, grads, baseline = c
+        current, evaluated, steps, pe, params, opt_state, grads = c
         free_grads = jax.tree.map(lambda x: jnp.where(mask, x, 0.0), grads)
         inverse_mass = make_inverse_mass(current, params)
         if force_only:
@@ -835,21 +727,12 @@ def minimize(
             )
         updates = jax.tree.map(lambda x: jnp.where(mask, x, 0.0), updates)
         next_params = optax.apply_updates(params, updates)
-        pe, grads, current, evaluated, baseline = eval_step(
-            current, evaluated, next_params, origin, baseline, advance=True
+        pe, grads, current, evaluated = eval_step(
+            current, evaluated, next_params, advance=True
         )
-        return (
-            current,
-            evaluated,
-            steps + 1,
-            pe,
-            next_params,
-            opt_state,
-            grads,
-            baseline,
-        )
+        return current, evaluated, steps + 1, pe, next_params, opt_state, grads
 
-    state, system, steps, pe, params, _, grads, _ = jax.lax.while_loop(
+    state, system, steps, pe, params, _, grads = jax.lax.while_loop(
         condition, step, carry
     )
     if force_only:

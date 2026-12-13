@@ -70,18 +70,8 @@ def _history_system(skin: float = 0.1) -> tuple[jd.State, jd.System]:
     return jd.System.step(state, system)
 
 
-@pytest.mark.parametrize(
-    ("optimizer", "history_update", "advances"),
-    [
-        (jd.fire, "frozen", 0),
-        (jd.fire, "path", 3),
-        (jd.fire, "endpoint", 1),
-        (jd.damped_newtonian, "endpoint", 1),
-    ],
-)
-def test_relaxation_advances_history_per_step_and_preserves_loads(
-    optimizer, history_update, advances
-) -> None:
+@pytest.mark.parametrize("optimizer", [jd.fire, jd.damped_newtonian])
+def test_relaxation_advances_history_per_step_and_preserves_loads(optimizer) -> None:
     state, system = _history_system()
     state = dataclasses.replace(
         state,
@@ -100,16 +90,14 @@ def test_relaxation_advances_history_per_step_and_preserves_loads(
         max_steps=3,
         force_tol=0.0,
         torque_tol=0.0,
-        history_update=history_update,
     )
 
     assert int(result.steps) == 3
-    # The initial evaluation is read-only. Path updates accumulate one advance
-    # per step; endpoint updates always restart from the stored history.
+    # The initial evaluation is read-only; each update then advances once.
     valid = np.asarray(result.system.collider.neighbor_list) >= 0
     np.testing.assert_array_equal(
         np.asarray(result.system.collider.history)[valid],
-        history[valid] + advances,
+        history[valid] + 3,
     )
     np.testing.assert_array_equal(result.system.force_manager.external_force, queued)
     np.testing.assert_array_equal(result.state.vel, state.vel)
@@ -120,7 +108,7 @@ def test_relaxation_advances_history_per_step_and_preserves_loads(
     np.testing.assert_allclose(observed.force - result.state.force, queued)
 
 
-def test_endpoint_history_update_follows_rebuilds_without_extra_builds() -> None:
+def test_relaxation_history_follows_rebuilds() -> None:
     # The pair stays cached while its separation is below the radii sum plus
     # the skin. Repulsion vanishes at 1.0, and the optimizer's final step
     # overshoots that, so the skin must cover the overshoot for the pair to
@@ -133,23 +121,17 @@ def test_endpoint_history_update_follows_rebuilds_without_extra_builds() -> None
     ]
     assert stored.size and np.all(stored == stored.flat[0])
 
-    results = {
-        mode: system.minimize(
-            state, system, max_steps=1000, force_tol=1e-8, history_update=mode
-        )
-        for mode in ("path", "endpoint")
-    }
-    endpoint, path = results["endpoint"], results["path"]
+    result = system.minimize(state, system, max_steps=1000, force_tol=1e-8)
 
-    assert bool(endpoint.converged)
-    np.testing.assert_array_equal(endpoint.state.pos, path.state.pos)
-    builds = int(endpoint.system.collider.n_build_times)
+    assert bool(result.converged)
+    builds = int(result.system.collider.n_build_times)
     assert builds > int(system.collider.n_build_times) + 2
-    assert builds == int(path.system.collider.n_build_times)
-    valid = np.asarray(endpoint.system.collider.neighbor_list) >= 0
+    valid = np.asarray(result.system.collider.neighbor_list) >= 0
     assert valid.any()
+    # Rebuilds remap the surviving pair, so it keeps one advance per update.
     np.testing.assert_array_equal(
-        np.asarray(endpoint.system.collider.history)[valid], stored.flat[0] + 1
+        np.asarray(result.system.collider.history)[valid],
+        stored.flat[0] + int(result.steps),
     )
 
 

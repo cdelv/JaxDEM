@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from .optimizers import conjugate_gradient, damped_newtonian, fire
 from .routines import (
-    HistoryUpdate,
     MinimizationResult,
     MinimizeInfo,
     TerminationReason,
@@ -15,7 +14,6 @@ from .routines import (
 )
 
 __all__ = [
-    "HistoryUpdate",
     "MinimizationResult",
     "MinimizeInfo",
     "TerminationReason",

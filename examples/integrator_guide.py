@@ -237,10 +237,10 @@ if not bool(result.converged):
 #   requires :py:class:`~jaxdem.colliders.naive.NaiveSimulator`,
 #   :py:class:`~jaxdem.colliders.neighbor_list.NeighborList`, or static cell
 #   lists (``static=True``).
-# * **Contact history during minimization:** Stored pair history is frozen by
-#   default. Pass ``history_update="path"`` to advance it along accepted steps
-#   or ``history_update="endpoint"`` to advance once from start to finish
-#   (all modes run with ``quasistatic=True``).
+# * **Contact history during minimization:** History-dependent laws such as
+#   Cundall-Strack have no energy, so they require a force-only optimizer.
+#   Stored pair history advances once per optimizer update, along the
+#   optimizer path, with velocity-dependent terms off (``quasistatic=True``).
 # * **Custom objectives:** Pass a differentiable ``target_fn(state, system) -> scalar``
 #   to :py:meth:`~jaxdem.system.System.create` (e.g. to add an external penalty
 #   or target pressure) and minimize with any Optax optimizer.
