@@ -205,7 +205,9 @@ def test_thermal_reductions_preserve_all_leading_snapshot_axes() -> None:
         props={
             name: 2.0 * value for name, value in second_system.mat_table.props.items()
         },
-        pair={name: 2.0 * value for name, value in second_system.mat_table.pair.items()},
+        pair={
+            name: 2.0 * value for name, value in second_system.mat_table.pair.items()
+        },
     )
     second_system = replace(second_system, mat_table=second_table)
     systems = jd.System.stack([first_system, second_system])
@@ -262,3 +264,82 @@ def test_rescaling_runs_after_the_rotational_terminal_kick() -> None:
         3.0,
         rtol=1e-6,
     )
+
+
+def test_set_temperature_gives_equipartition_across_masses_and_rotations() -> None:
+    from jaxdem.utils.thermal import (
+        compute_rotational_kinetic_energy_per_particle,
+        set_temperature,
+    )
+
+    n = 6000
+    mass = jnp.where(jnp.arange(n) % 2 == 0, 1.0, 25.0)
+    inertia = jnp.where(jnp.arange(n) % 3 == 0, 0.5, 4.0)[:, None]
+    state = jd.State.create(pos=jnp.zeros((n, 2)), mass=mass, inertia=inertia)
+    state = set_temperature(state, 2.0, can_rotate=True, subtract_drift=True, seed=3)
+
+    np.testing.assert_allclose(compute_temperature(state, True, True), 2.0, rtol=1e-5)
+    momentum = jnp.sum(mass[:, None] * state.vel, axis=0)
+    np.testing.assert_allclose(momentum / mass.sum(), 0.0, atol=1e-5)
+    trans = compute_translational_kinetic_energy_per_particle(state)
+    rot = compute_rotational_kinetic_energy_per_particle(state)
+    # Each translational component and each rotation carries k_B T / 2.
+    np.testing.assert_allclose(trans[mass == 1.0].mean(), 2.0, rtol=0.06)
+    np.testing.assert_allclose(trans[mass == 25.0].mean(), 2.0, rtol=0.06)
+    np.testing.assert_allclose(rot[inertia[:, 0] == 0.5].mean(), 1.0, rtol=0.08)
+    np.testing.assert_allclose(rot[inertia[:, 0] == 4.0].mean(), 1.0, rtol=0.08)
+
+
+def test_temperature_setters_accept_stacked_states_and_keys() -> None:
+    from jaxdem.utils.thermal import set_temperature
+
+    base = jd.State.create(
+        pos=jnp.zeros((64, 3)),
+        mass=jnp.linspace(1.0, 3.0, 64),
+        ang_vel=jnp.full((64, 3), 0.25),
+    )
+    batch = jd.State.stack([base, base, base])
+    trajectory = jax.tree.map(lambda x: jnp.stack([x, x]), batch)
+
+    for stacked, shape in ((batch, (3,)), (trajectory, (2, 3))):
+        hot = set_temperature(stacked, 1.5, False, True, seed=jax.random.PRNGKey(4))
+        assert hot.vel.shape == stacked.vel.shape
+        np.testing.assert_allclose(
+            compute_temperature(hot, False, True), jnp.full(shape, 1.5), rtol=1e-5
+        )
+        flat = np.asarray(hot.vel).reshape(-1, 64, 3)
+        assert not np.allclose(flat[0], flat[1])
+        # Rotations are excluded, so angular velocities are left alone.
+        np.testing.assert_array_equal(hot.ang_vel, stacked.ang_vel)
+        cooled = scale_to_temperature(hot, 0.5, False, True)
+        np.testing.assert_allclose(
+            compute_temperature(cooled, False, True), jnp.full(shape, 0.5), rtol=1e-5
+        )
+
+    single = set_temperature(replace(base), 1.5, False, True, seed=4)
+    same = set_temperature(replace(base), 1.5, False, True, seed=jax.random.PRNGKey(4))
+    np.testing.assert_array_equal(single.vel, same.vel)
+
+
+def test_partly_fixed_clump_is_fixed_for_every_temperature_routine() -> None:
+    from jaxdem.utils.thermal import set_temperature
+
+    state = jd.State.create(
+        pos=jnp.zeros((4, 2)),
+        vel=jnp.array([[3.0, 0.0], [3.0, 0.0], [1.0, 0.0], [0.0, 2.0]]),
+        mass=jnp.array([2.0, 2.0, 1.0, 1.0]),
+        fixed=jnp.array([True, False, False, False]),
+        clump_id=jnp.array([0, 0, 1, 2]),
+    )
+    # Body 0 has a fixed member, so only bodies 1 and 2 are thermal.
+    np.testing.assert_allclose(
+        compute_temperature(state, False, False), 2 * (0.5 + 2.0) / 4
+    )
+    for result in (
+        scale_to_temperature(replace(state), 4.0, False, False),
+        set_temperature(replace(state), 4.0, False, False),
+    ):
+        np.testing.assert_array_equal(result.vel[:2], state.vel[:2])
+        np.testing.assert_allclose(
+            compute_temperature(result, False, False), 4.0, rtol=1e-5
+        )

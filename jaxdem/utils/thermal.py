@@ -20,12 +20,7 @@ if TYPE_CHECKING:
 
 @jax.jit
 def _translational_ke_snapshot(state: State) -> jax.Array:
-    if state.only_spheres:
-        weight = state.mass
-    else:
-        count = jnp.bincount(state.clump_id, length=state.N)[state.clump_id]
-        weight = state.mass / count
-    return 0.5 * weight * norm2(state.vel)
+    return 0.5 * _member_mass_snapshot(state) * norm2(state.vel)
 
 
 def _map_snapshots(
@@ -214,17 +209,33 @@ def compute_energy(state: State, system: System) -> jax.Array:
     return Pe + Ke_t + Ke_r
 
 
+def _free_bodies_snapshot(state: State) -> tuple[jax.Array, jax.Array]:
+    """Per-sphere mask of free bodies and the number of free bodies.
+
+    A rigid body is free only when none of its members is fixed.
+    """
+    if state.only_spheres:
+        free = ~state.fixed
+        return free, jnp.sum(free)
+    counts = jnp.bincount(state.clump_id, length=state.N)
+    fixed_counts = jnp.bincount(
+        state.clump_id, weights=state.fixed.astype(int), length=state.N
+    )
+    free_body = (counts > 0) & (fixed_counts == 0)
+    return free_body[state.clump_id], jnp.sum(free_body)
+
+
+def _member_mass_snapshot(state: State) -> jax.Array:
+    """Body mass shared equally among its member spheres."""
+    if state.only_spheres:
+        return state.mass
+    return state.mass / jnp.bincount(state.clump_id, length=state.N)[state.clump_id]
+
+
 def _count_dynamic_dofs_snapshot(
     state: State, can_rotate: bool, subtract_drift: bool
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    if state.only_spheres:
-        free_count = jnp.sum(~state.fixed)
-    else:
-        counts = jnp.bincount(state.clump_id, length=state.N)
-        fixed_counts = jnp.bincount(
-            state.clump_id, weights=state.fixed.astype(int), length=state.N
-        )
-        free_count = jnp.sum((counts > 0) & (fixed_counts == 0))
+    _, free_count = _free_bodies_snapshot(state)
     n_dof_v = (free_count - (subtract_drift & (free_count > 0))) * state.vel.shape[-1]
     n_dof_w = free_count * state.ang_vel.shape[-1] * can_rotate
     n_dof = n_dof_v + n_dof_w
@@ -232,7 +243,7 @@ def _count_dynamic_dofs_snapshot(
 
 
 def count_dynamic_dofs(
-    state: State, can_rotate: bool, subtract_drift: bool
+    state: State, can_rotate: bool = True, subtract_drift: bool = False
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Count the number of degrees of freedom for the dynamics.
 
@@ -243,8 +254,8 @@ def count_dynamic_dofs(
     can_rotate : bool
         Whether to include rigid body rotations.
     subtract_drift : bool
-        If True, subtract the center-of-mass drift degrees of freedom
-        (usually only relevant for small systems).
+        If True, do not count the center-of-mass translation as a degree
+        of freedom (usually only relevant for small systems).
 
     Returns
     -------
@@ -260,69 +271,65 @@ def count_dynamic_dofs(
     return _map_snapshots(kernel, state)
 
 
-def _assign_random_velocities(
-    state: State, subtract_drift: bool, seed: int | None = 0
-) -> State:
-    """Assign random velocities to one ``(N, dim)`` snapshot.
+def _prng_key(seed: int | jax.Array) -> jax.Array:
+    """Accept an integer seed or an existing PRNG key."""
+    if isinstance(seed, jax.Array) and (
+        jnp.issubdtype(seed.dtype, jax.dtypes.prng_key) or seed.shape == (2,)
+    ):
+        return seed
+    return jax.random.PRNGKey(seed)
 
-    Parameters
-    ----------
-    state : State
-        Current simulation state.
-    subtract_drift : bool
-        Whether to remove center-of-mass drift.
-    seed : int, optional
-        RNG seed.
 
+def _random_velocities_snapshot(
+    state: State, key: jax.Array, can_rotate: bool
+) -> tuple[jax.Array, jax.Array]:
+    """Draw Maxwell-Boltzmann velocities at unit ``k_B T`` for one snapshot.
+
+    Each free body gets translational velocity components with variance
+    ``1 / mass`` and body-frame angular velocity components with variance
+    ``1 / inertia``, so every degree of freedom carries the same mean energy.
+    Members of a rigid body share one draw. Fixed bodies keep their velocities.
     """
-    if state.pos_c.ndim != 2:
-        raise ValueError(
-            "Random velocity assignment accepts one snapshot; use jax.vmap "
-            "with independent seeds for stacked states."
-        )
-    if seed is None:
-        seed = 0
-    key = jax.random.PRNGKey(seed)
-    v_k, w_k = jax.random.split(key, 2)
-    counts = jnp.bincount(state.clump_id, length=state.N)
-    exists = counts > 0
-    fixed_counts = jnp.bincount(
-        state.clump_id, weights=state.fixed.astype(int), length=state.N
-    )
-    free_mask = (fixed_counts == 0) & exists
-    v_clump = jax.random.normal(v_k, (state.N, state.dim)) * free_mask[:, None]
-    if subtract_drift:
-        num_free = jnp.sum(free_mask)
-        v_clump_mean = jnp.sum(v_clump, axis=0) / jnp.maximum(num_free, 1)
-        v_clump -= v_clump_mean * free_mask[:, None]
-    vel = v_clump[state.clump_id]
-    w_clump = (
-        jax.random.normal(w_k, (state.N, state.ang_vel.shape[-1])) * free_mask[:, None]
-    )  # body frame
-    w = w_clump[state.clump_id]
-    if state.dim == 2:
-        ang_vel = w
-    else:  # rotate to lab frame
-        ang_vel = state.q.rotate(state.q, w)
-    state.vel = vel
-    state.ang_vel = ang_vel
-    return state
+    v_key, w_key = jax.random.split(key)
+    free, _ = _free_bodies_snapshot(state)
+    free = free[:, None]
+
+    def inverse_sqrt(x: jax.Array) -> jax.Array:
+        return jnp.where(x > 0, 1.0 / jnp.sqrt(jnp.where(x > 0, x, 1.0)), 0.0)
+
+    draw = jax.random.normal(v_key, state.vel.shape, dtype=state.vel.dtype)
+    vel = draw[state.clump_id] * inverse_sqrt(state.mass)[:, None]
+    vel = jnp.where(free, vel, state.vel)
+    if not can_rotate:
+        return vel, state.ang_vel
+    draw = jax.random.normal(w_key, state.ang_vel.shape, dtype=state.ang_vel.dtype)
+    ang_vel = draw[state.clump_id] * inverse_sqrt(state.inertia)  # body frame
+    if state.dim == 3:
+        ang_vel = state.q.rotate(state.q, ang_vel)
+    return vel, jnp.where(free, ang_vel, state.ang_vel)
 
 
 def compute_temperature(
-    state: State, can_rotate: bool, subtract_drift: bool, k_B: float = 1.0
+    state: State,
+    can_rotate: bool = True,
+    subtract_drift: bool = False,
+    k_B: float = 1.0,
 ) -> jax.Array:
-    """Compute the temperature for a state.
+    """Compute the temperature ``2 KE / (k_B n_dof)`` of the free bodies.
+
+    Velocities are used as given; no drift is removed from them.
 
     Parameters
     ----------
     state : State
-        Current simulation state.
-    can_rotate : bool
+        Current simulation state. Leading batch and trajectory axes are
+        preserved in the result.
+    can_rotate : bool, optional
         Whether to include rigid body rotations.
-    subtract_drift : bool
-        If True, remove the center-of-mass drift degrees of freedom
-        (usually only relevant for small systems).
+    subtract_drift : bool, optional
+        If True, do not count the center-of-mass translation as a degree of
+        freedom. Use this when the total momentum is constrained to zero.
+        The kinetic energy itself is unchanged.
     k_B : float, optional
         Boltzmann constant (default is 1.0).
 
@@ -330,7 +337,7 @@ def compute_temperature(
     if not math.isfinite(k_B) or k_B <= 0:
         raise ValueError("`k_B` must be finite and positive.")
     n_dof, _, _ = count_dynamic_dofs(state, can_rotate, subtract_drift)
-    free = ~state.fixed
+    free, _ = _map_snapshots(_free_bodies_snapshot, state)
     ke = jnp.sum(
         compute_translational_kinetic_energy_per_particle(state) * free, axis=-1
     )
@@ -342,47 +349,62 @@ def compute_temperature(
     return jnp.where(n_dof > 0, 2 * ke / (k_B * safe_dof), 0.0)
 
 
-def _validate_temperature(state: State, target_temperature: float, k_B: float) -> None:
+def _validate_temperature(target_temperature: float, k_B: float) -> None:
     """Reject invalid thermal setup before changing velocities."""
     if not math.isfinite(target_temperature) or target_temperature < 0:
         raise ValueError("`target_temperature` must be finite and nonnegative.")
     if not math.isfinite(k_B) or k_B <= 0:
         raise ValueError("`k_B` must be finite and positive.")
-    if state.pos_c.ndim != 2:
-        raise ValueError(
-            "Velocity scaling accepts one snapshot; use jax.vmap for stacked states."
-        )
 
 
 def set_temperature(
     state: State,
     target_temperature: float,
-    can_rotate: bool,
-    subtract_drift: bool,
-    seed: int | None = 0,
+    can_rotate: bool = True,
+    subtract_drift: bool = False,
+    seed: int | jax.Array = 0,
     k_B: float = 1.0,
 ) -> State:
-    """Randomize the velocities of a state according to a desired temperature.
+    """Draw Maxwell-Boltzmann velocities at exactly the desired temperature.
+
+    Velocity components of each free body have variance proportional to
+    ``1 / mass`` and body-frame angular velocity components to ``1 / inertia``.
+    The sample is then rescaled so its temperature equals the target. Fixed
+    bodies keep their velocities. Stacked states receive independent draws
+    for every snapshot.
 
     Parameters
     ----------
     state : State
-        Current simulation state.
+        Current simulation state, with any leading batch or trajectory axes.
     target_temperature : float
         Desired target temperature.
-    can_rotate : bool
-        Whether to include rigid body rotations.
-    subtract_drift : bool
-        If True, remove the center-of-mass drift degrees of freedom
-        (usually only relevant for small systems).
-    seed : int, optional
-        RNG seed.
+    can_rotate : bool, optional
+        Whether to thermalize rigid body rotations. Angular velocities are
+        left unchanged otherwise.
+    subtract_drift : bool, optional
+        If True, remove the center-of-mass velocity of the free bodies and do
+        not count it as a degree of freedom.
+    seed : int | jax.Array, optional
+        Integer seed or PRNG key.
     k_B : float, optional
         Boltzmann constant (default is 1.0).
 
     """
-    _validate_temperature(state, target_temperature, k_B)
-    state = _assign_random_velocities(state, subtract_drift, seed)
+    _validate_temperature(target_temperature, k_B)
+    key = _prng_key(seed)
+    lead = state.pos_c.shape[:-2]
+    draw = partial(_random_velocities_snapshot, can_rotate=can_rotate)
+    if lead:
+        keys = jax.random.split(key, math.prod(lead))
+        keys = keys.reshape(*lead, *keys.shape[1:])
+        for _ in lead:
+            draw = jax.vmap(draw)
+        vel, ang_vel = draw(state, keys)
+    else:
+        vel, ang_vel = draw(state, key)
+    state.vel = vel
+    state.ang_vel = ang_vel
     return scale_to_temperature(
         state, target_temperature, can_rotate, subtract_drift, k_B
     )
@@ -401,34 +423,33 @@ def _temperature_scale(temperature: jax.Array, target: jax.Array | float) -> jax
 def scale_to_temperature(
     state: State,
     target_temperature: float,
-    can_rotate: bool,
-    subtract_drift: bool,
+    can_rotate: bool = True,
+    subtract_drift: bool = False,
     k_B: float = 1.0,
 ) -> State:
-    """Scale the velocities of one snapshot to a desired temperature.
+    """Scale the velocities of the free bodies to a desired temperature.
 
     Parameters
     ----------
     state : State
-        Current simulation state.
+        Current simulation state. Each snapshot of a stacked state is scaled
+        independently.
     target_temperature : float
         Desired target temperature.
-    can_rotate : bool
-        Whether to include rigid body rotations.
-    subtract_drift : bool
-        If True, remove the center-of-mass drift degrees of freedom
-        (usually only relevant for small systems).
+    can_rotate : bool, optional
+        Whether rotations count toward the temperature. Angular velocities
+        are left unchanged otherwise.
+    subtract_drift : bool, optional
+        If True, remove the center-of-mass velocity of the free bodies and do
+        not count it as a degree of freedom.
     k_B : float, optional
         Boltzmann's constant (default is 1.0).
+
     """
-    _validate_temperature(state, target_temperature, k_B)
-    free = ~state.fixed
+    _validate_temperature(target_temperature, k_B)
+    free, _ = _map_snapshots(_free_bodies_snapshot, state)
     if subtract_drift:
-        if state.only_spheres:
-            free_mass = state.mass * free
-        else:
-            count = jnp.bincount(state.clump_id, length=state.N)[state.clump_id]
-            free_mass = state.mass / count * free
+        free_mass = _map_snapshots(_member_mass_snapshot, state) * free
         total_free_mass = jnp.sum(free_mass, axis=-1, keepdims=True)
         # Guard only the all-fixed (zero total mass) case; clamping to 1.0
         # would silently corrupt the drift for total masses < 1.
@@ -440,11 +461,12 @@ def scale_to_temperature(
         vel = state.vel - v_drift * free[..., None]
     else:
         vel = state.vel
+
     old_vel = state.vel
     state.vel = vel
     temperature = compute_temperature(state, can_rotate, subtract_drift, k_B)
     state.vel = old_vel
-    scale = _temperature_scale(temperature, target_temperature)
+    scale = _temperature_scale(temperature, target_temperature)[..., None, None]
     vel = jnp.where(free[..., None], vel * scale, old_vel)
     # Angular velocities are scaled only when rotations participate in the
     # temperature; otherwise they are left untouched.
