@@ -4,7 +4,7 @@ r"""Batched energy minimization and bisection jamming
 =====================================================
 
 Minimize overlapping bidisperse 2D disk packings with FIRE and bracket their
-jamming thresholds with :py:func:`~jaxdem.utils.jamming.bisection_jam`,
+jamming thresholds with :py:func:`~jaxdem.utils.jamming.jam_bisection`,
 running an entire ensemble in parallel via ``jax.vmap``.
 
 Harmonic spring contacts have zero energy when separated and
@@ -93,14 +93,14 @@ print("FIRE steps         :", np.asarray(min_res.steps))
 # %%
 # 2) Batched Bisection Jamming
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-# :py:func:`~jaxdem.utils.jamming.bisection_jam` rescales the periodic box and
+# :py:func:`~jaxdem.utils.jamming.jam_bisection` rescales the periodic box and
 # minimizes at each trial until the packing fraction bracket closes within
 # ``packing_fraction_tolerance``. Both the jammed upper state and the unjammed
 # lower bracket state are returned on the result object:
 
 pe_tol = 1e-8
 jam_res = jax.vmap(
-    lambda st, sys: jdem.utils.jamming.bisection_jam(
+    lambda st, sys: jdem.utils.jamming.jam_bisection(
         st,
         sys,
         pe_tol=pe_tol,

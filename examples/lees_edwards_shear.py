@@ -64,7 +64,7 @@ sys0 = jdem.System.create(
     ),
 )
 
-jam = jdem.utils.jamming.bisection_jam(
+jam = jdem.utils.jamming.jam_bisection(
     state0,
     sys0,
     pe_tol=1e-8,

@@ -26,7 +26,7 @@ import jaxdem as jdem
 from common import BG, FRAMES, load, save
 from jaxdem.utils import get_contacts, get_sphere_rattler_ids, remove_rattlers
 from jaxdem.utils.dynamical_matrix import non_bonded_hessian, zero_mode_mask
-from jaxdem.utils.jamming import bisection_jam
+from jaxdem.utils.jamming import jam_bisection
 
 N, SIZE, AMPLITUDE = 512, 520, 0.35
 
@@ -49,7 +49,7 @@ system = jdem.System.create(
     collider_type="naive",
 )
 t0 = time.time()
-jam = bisection_jam(
+jam = jam_bisection(
     state, system, pe_tol=1e-8, pe_band_factor=4.0, n_jamming_steps=120,
     packing_fraction_increment=0.02, packing_fraction_tolerance=1e-5,
     minimizer_kwargs={"max_steps": 200_000, "force_tol": 1e-8, "torque_tol": 1e-8}, verbose=False,

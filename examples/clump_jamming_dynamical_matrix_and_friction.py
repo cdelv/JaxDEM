@@ -40,7 +40,7 @@ from jaxdem.utils import (
     remove_rattlers,
 )
 from jaxdem.utils.dynamical_matrix import clump_non_bonded_hessian, zero_mode_mask
-from jaxdem.utils.jamming import bisection_jam
+from jaxdem.utils.jamming import jam_bisection
 from jaxdem.utils.particle_creation import build_ga_system
 
 # %%
@@ -73,7 +73,7 @@ state, system = build_ga_system(
     seed=0,
 )
 
-result = bisection_jam(
+result = jam_bisection(
     state,
     system,
     pe_tol=1e-8,

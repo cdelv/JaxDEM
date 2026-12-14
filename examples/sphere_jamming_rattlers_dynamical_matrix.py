@@ -4,7 +4,7 @@
 ==========================================================================
 
 Take a periodic 2D bidisperse disk packing from
-:func:`~jaxdem.utils.jamming.bisection_jam` through contact counting, rattler
+:func:`~jaxdem.utils.jamming.jam_bisection` through contact counting, rattler
 pruning, and energy-Hessian spectral analysis using
 :func:`~jaxdem.utils.dynamical_matrix.non_bonded_hessian`.
 
@@ -30,13 +30,13 @@ from jaxdem.utils import (
     remove_rattlers,
 )
 from jaxdem.utils.dynamical_matrix import non_bonded_hessian, zero_mode_mask
-from jaxdem.utils.jamming import bisection_jam
+from jaxdem.utils.jamming import jam_bisection
 
 # %%
 # 1) Jam a Bidisperse 2D Disk Packing
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Build 16 bidisperse disks (radius ratio 1.4) in a periodic box and find a
-# jammed configuration with :func:`~jaxdem.utils.jamming.bisection_jam`:
+# jammed configuration with :func:`~jaxdem.utils.jamming.jam_bisection`:
 
 dim = 2
 N = 16
@@ -65,7 +65,7 @@ system = jdem.System.create(
     mat_table=mat_table,
 )
 
-result = bisection_jam(
+result = jam_bisection(
     state,
     system,
     pe_tol=1e-8,

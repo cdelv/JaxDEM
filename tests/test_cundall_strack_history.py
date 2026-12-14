@@ -755,7 +755,7 @@ def test_quasistatic_contact_birth_uses_periodic_image_motion(backend, shrink_bo
     )
 
 
-def test_native_bisection_jams_cundall_strack() -> None:
+def test_native_jam_bisections_cundall_strack() -> None:
     pos = (
         jnp.stack(
             jnp.meshgrid(jnp.arange(3), jnp.arange(3), indexing="ij"), axis=-1
@@ -793,7 +793,7 @@ def test_native_bisection_jams_cundall_strack() -> None:
         minimizer_kw={"dt": 1.0e-2},
     )
 
-    result = jd.utils.jamming.bisection_jam(
+    result = jd.utils.jamming.jam_bisection(
         state,
         system,
         n_jamming_steps=40,

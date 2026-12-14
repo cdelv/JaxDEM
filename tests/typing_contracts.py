@@ -13,37 +13,25 @@ from jaxdem.rl.trainers import PPOTrainer, TrajectoryData
 from jaxdem.utils.jamming import (
     JamResult,
     JammingInfo,
-    bisection_jam,
-    pe_band_jam,
-    pressure_bisection_jam,
-    rollback_pe_band_jam,
+    jam_bisection,
+    jam_energy_band,
 )
 
 
 def jamming_results(state: State, system: System, return_info: bool) -> None:
-    assert_type(bisection_jam(state, system), JamResult)
-    assert_type(bisection_jam(state, system, return_info=False), JamResult)
+    assert_type(jam_bisection(state, system), JamResult)
+    assert_type(jam_bisection(state, system, return_info=False), JamResult)
     assert_type(
-        bisection_jam(state, system, return_info=True),
+        jam_bisection(state, system, return_info=True),
         tuple[JamResult, JammingInfo],
     )
     assert_type(
-        bisection_jam(state, system, return_info=return_info),
+        jam_bisection(state, system, return_info=return_info),
         JamResult | tuple[JamResult, JammingInfo],
     )
-    assert_type(pressure_bisection_jam(state, system), JamResult)
+    assert_type(jam_energy_band(state, system), JamResult)
     assert_type(
-        pressure_bisection_jam(state, system, return_info=True),
-        tuple[JamResult, JammingInfo],
-    )
-    assert_type(pe_band_jam(state, system), JamResult)
-    assert_type(
-        pe_band_jam(state, system, return_info=True),
-        tuple[JamResult, JammingInfo],
-    )
-    assert_type(rollback_pe_band_jam(state, system), JamResult)
-    assert_type(
-        rollback_pe_band_jam(state, system, return_info=True),
+        jam_energy_band(state, system, return_info=True),
         tuple[JamResult, JammingInfo],
     )
 

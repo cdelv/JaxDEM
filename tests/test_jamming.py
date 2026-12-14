@@ -24,13 +24,9 @@ from jaxdem.minimizers.routines import (
 from jaxdem.utils import jamming
 from jaxdem.utils.jamming import (
     JamReason,
-    bisection_jam,
-    pe_band_jam,
-    pressure_bisection_jam,
-    rollback_pe_band_jam,
+    jam_bisection,
+    jam_energy_band,
 )
-
-BAND_DRIVERS = (pe_band_jam, pressure_bisection_jam)
 
 
 def _lattice(dim=2, spacing=1.1):
@@ -73,17 +69,9 @@ def _nonfinite_system():
     return state, jd.System.create(state=state, collider_type="naive")
 
 
-def _band_kwargs(driver):
-    return (
-        {"pe_tol": 1.0, "pe_band_factor": 2.0}
-        if driver is pe_band_jam
-        else {"pressure_threshold": 1.0, "pressure_band_factor": 2.0}
-    )
-
-
 @pytest.fixture
 def patched_minimize(monkeypatch):
-    pe_band_jam.clear_cache()
+    jam_energy_band.clear_cache()
 
     def install(energies, counts, statuses=None):
         energies = jnp.asarray(energies, dtype=float)
@@ -111,19 +99,14 @@ def patched_minimize(monkeypatch):
             )
 
         monkeypatch.setattr(jd.System, "minimize", staticmethod(fake_minimize))
-        monkeypatch.setattr(
-            jamming,
-            "compute_contact_pressure",
-            lambda st, sy: (st, sy, energies[st.vel[0, 0].astype(int) - 1]),
-        )
 
     yield install
-    pe_band_jam.clear_cache()
+    jam_energy_band.clear_cache()
 
 
 def test_bisection_returns_the_validated_high_state():
     st, sy = _lattice()
-    result, info = bisection_jam(
+    result, info = jam_bisection(
         st,
         sy,
         minimizer_kwargs={"max_steps": 2},
@@ -149,27 +132,18 @@ def test_bisection_returns_the_validated_high_state():
     assert low.info.converged and 0.0 <= low[3] <= 1e-8
 
 
-@pytest.mark.parametrize("driver", BAND_DRIVERS)
-def test_three_dimensional_band_drivers_return_balanced_in_band_states(driver):
+def test_three_dimensional_energy_band_returns_balanced_in_band_state():
     state, system = _lattice(dim=3)
-    kwargs = (
-        {"pe_tol": 1e-6, "pe_band_factor": 2.0, "packing_fraction_increment": 0.03}
-        if driver is pe_band_jam
-        else {
-            "pressure_threshold": 1e-4,
-            "pressure_band_factor": 1.2,
-            "growth_rate": 1.02,
-            "fine_growth_rate": 1.002,
-        }
-    )
-    result, info = driver(
+    result, info = jam_energy_band(
         state,
         system,
+        pe_tol=1e-6,
+        pe_band_factor=2.0,
+        packing_fraction_increment=0.03,
         minimizer_kwargs={"max_steps": 2},
         n_jamming_steps=80,
         verbose=False,
         return_info=True,
-        **kwargs,
     )
     assert result.converged and info.converged and info.minimization.converged
     assert int(info.status) == 0 and 0 < int(info.steps) <= 80
@@ -183,19 +157,13 @@ def test_three_dimensional_band_drivers_return_balanced_in_band_states(driver):
         checked.info.torque_max, info.minimization.torque_max, atol=1e-14
     )
     np.testing.assert_allclose(result.potential_energy, checked[3], rtol=1e-10)
-    if driver is pe_band_jam:
-        assert 1e-6 <= result.potential_energy <= 2e-6
-    else:
-        _, _, pressure = jamming.compute_contact_pressure(
-            result.jammed_state, result.jammed_system
-        )
-        assert 1e-4 <= pressure <= 1.2e-4
+    assert 1e-6 <= result.potential_energy <= 2e-6
 
 
 @pytest.mark.parametrize("outer_limit", [False, True])
 def test_bisection_failure_cannot_look_jammed(outer_limit):
     st, sy = _pair(overlap=-0.1 if outer_limit else 0.1)
-    result, info = bisection_jam(
+    result, info = jam_bisection(
         st,
         sy,
         minimizer_kwargs={"max_steps": 0},
@@ -219,13 +187,13 @@ def test_unbalanced_small_energy_cannot_establish_lower_bound(dim, driver):
         "verbose": False,
     }
     if driver == "bisection":
-        result, info = bisection_jam(st, sy, return_info=True, **kw)
+        result, info = jam_bisection(st, sy, return_info=True, **kw)
         assert not info.converged and int(info.status) == 2
         assert int(info.steps) == 1 and int(info.minimization.status) == MAX_STEPS
         assert int(info.max_minimization_steps) == 3
         assert not info.minimization.converged
     else:
-        result = pe_band_jam(st, sy, **kw)
+        result = jam_energy_band(st, sy, **kw)
     assert not result.converged
     assert jnp.isnan(result.packing_fraction) and jnp.isnan(result.potential_energy)
     np.testing.assert_array_equal(result.unjammed_state.pos_c, st.pos_c)
@@ -255,7 +223,7 @@ def test_jamming_propagates_overflow_failure():
         },
         mat_table=jd.MaterialTable.from_materials([mat]),
     )
-    result, info = bisection_jam(
+    result, info = jam_bisection(
         st,
         sy,
         minimizer_kwargs={"max_steps": 10},
@@ -268,10 +236,7 @@ def test_jamming_propagates_overflow_failure():
     assert int(info.max_minimization_steps) == 0
 
 
-@pytest.mark.parametrize(
-    "driver",
-    [bisection_jam, pe_band_jam, pressure_bisection_jam, rollback_pe_band_jam],
-)
+@pytest.mark.parametrize("driver", [jam_bisection, jam_energy_band])
 def test_jamming_reports_nonfinite_minimization_without_retries(driver):
     state, system = _nonfinite_system()
     result = driver(
@@ -289,8 +254,8 @@ def test_jamming_reports_nonfinite_minimization_without_retries(driver):
     assert tuple(result)[2] is result.jammed_state
 
 
-@pytest.mark.parametrize("driver", BAND_DRIVERS)
-def test_outer_limit_preserves_last_evaluated_state(driver):
+def test_outer_limit_preserves_last_evaluated_state():
+    driver = jam_energy_band
     state, system = _lattice()
     result, info = driver(
         state,
@@ -317,20 +282,20 @@ def test_outer_limit_preserves_last_evaluated_state(driver):
     assert zero_step.reason == JamReason.MAX_STEPS
 
 
-@pytest.mark.parametrize("driver", BAND_DRIVERS)
 def test_maximum_includes_earlier_trials_and_returns_accepted_snapshot(
-    driver, patched_minimize
+    patched_minimize,
 ):
     patched_minimize([0.0, 0.0, 1.5], [2, 9, 1])
     state, system = _lattice()
-    result, info = driver(
+    result, info = jam_energy_band(
         state,
         system,
+        pe_tol=1.0,
+        pe_band_factor=2.0,
         n_jamming_steps=3,
         minimizer_kwargs={"max_steps": 10},
         verbose=False,
         return_info=True,
-        **_band_kwargs(driver),
     )
     assert result.converged and info.converged and int(info.status) == 0
     assert int(info.steps) == 3 and int(info.max_minimization_steps) == 9
@@ -339,71 +304,30 @@ def test_maximum_includes_earlier_trials_and_returns_accepted_snapshot(
     np.testing.assert_array_equal(result.unjammed_state.vel, np.full_like(state.vel, 2))
 
 
-@pytest.mark.parametrize("driver", BAND_DRIVERS)
-def test_failed_trial_reports_nested_status_and_maximum(driver, patched_minimize):
-    patched_minimize([0.0, 1.5], [2, 10], [0, 2])
+def test_failed_trial_reports_nested_status_and_maximum(patched_minimize):
+    # Step exhaustion is retried; a nonfinite trial ends the search.
+    patched_minimize([0.0, 1.5], [2, 10], [0, NONFINITE])
     state, system = _lattice()
-    result, info = driver(
+    result, info = jam_energy_band(
         state,
         system,
+        pe_tol=1.0,
+        pe_band_factor=2.0,
         n_jamming_steps=4,
         minimizer_kwargs={"max_steps": 10},
         verbose=False,
         return_info=True,
-        **_band_kwargs(driver),
     )
     assert not result.converged and not info.converged
-    assert int(info.status) == 2 and int(info.minimization.status) == 2
-    assert result.reason == JamReason.MINIMIZATION_FAILED
+    assert int(info.status) == 2 and int(info.minimization.status) == NONFINITE
+    assert result.reason == JamReason.NONFINITE
     assert int(info.steps) == 2 and int(info.max_minimization_steps) == 10
     np.testing.assert_array_equal(result.unjammed_state.vel, np.full_like(state.vel, 1))
     np.testing.assert_array_equal(result.jammed_state.vel, np.full_like(state.vel, 2))
 
 
-def test_pressure_initially_above_band_is_a_reported_failure():
-    # Compressed 3x3 periodic lattice is force-balanced with P = 1/9 >> 1.2e-4.
-    state, system = _lattice(dim=2, spacing=0.9)
-    result, info = pressure_bisection_jam(
-        state,
-        system,
-        pressure_threshold=1e-4,
-        pressure_band_factor=1.2,
-        minimizer_kwargs={"max_steps": 1},
-        return_info=True,
-        verbose=False,
-    )
-    assert not result.converged and int(info.status) == 1
-    assert int(info.steps) == 1 and info.minimization.converged
-
-
-def test_pressure_initial_relaxation_failure_does_not_claim_invalid_pressure(
-    patched_minimize,
-):
-    patched_minimize([0.0], [5], [2])
-    state, system = _lattice()
-    result = pressure_bisection_jam(state, system, verbose=False)
-    assert result.reason == JamReason.MINIMIZATION_FAILED
-    assert result.max_minimization_steps == 5
-
-
-def test_pressure_bracket_exhaustion_is_a_reported_failure(patched_minimize):
-    patched_minimize([0.0, 3.0, 3.0], [1, 6, 2])
-    state, system = _lattice()
-    result, info = pressure_bisection_jam(
-        state,
-        system,
-        return_info=True,
-        verbose=False,
-        length_ratio_tolerance=0.1,
-        **_band_kwargs(pressure_bisection_jam),
-    )
-    assert not result.converged and int(info.status) == 4
-    assert int(info.steps) == 3 and int(info.max_minimization_steps) == 6
-    assert info.minimization.converged
-
-
 def test_energy_band_bracket_exhaustion_is_a_reported_failure(monkeypatch):
-    bisection_jam.clear_cache()
+    jam_bisection.clear_cache()
 
     def discontinuous_minimize(state, system, **_kwargs):
         phi = jamming.compute_packing_fraction(state, system)
@@ -420,7 +344,7 @@ def test_energy_band_bracket_exhaustion_is_a_reported_failure(monkeypatch):
     monkeypatch.setattr(jd.System, "minimize", staticmethod(discontinuous_minimize))
     state, system = _lattice()
     try:
-        result, info = bisection_jam(
+        result, info = jam_bisection(
             state,
             system,
             pe_tol=1.0,
@@ -432,7 +356,7 @@ def test_energy_band_bracket_exhaustion_is_a_reported_failure(monkeypatch):
             verbose=False,
         )
     finally:
-        bisection_jam.clear_cache()
+        jam_bisection.clear_cache()
 
     assert not result.converged and int(info.status) == 4
     assert result.reason == JamReason.BRACKET_EXHAUSTED
@@ -480,10 +404,10 @@ def test_rollback_halves_rejected_steps_with_optional_regrowth(
             ),
         )
 
-    rollback_pe_band_jam.clear_cache()
+    jam_energy_band.clear_cache()
     monkeypatch.setattr(type(system), "minimize", staticmethod(staged_minimize))
     try:
-        result = rollback_pe_band_jam(
+        result = jam_energy_band(
             state,
             system,
             pe_tol=1.0,
@@ -495,7 +419,7 @@ def test_rollback_halves_rejected_steps_with_optional_regrowth(
             **growth_options,
         )
     finally:
-        rollback_pe_band_jam.clear_cache()
+        jam_energy_band.clear_cache()
 
     assert result.converged
     assert result.steps == expected_steps
@@ -535,10 +459,10 @@ def test_rollback_halves_increment_after_finite_step_exhaustion(monkeypatch):
             ),
         )
 
-    rollback_pe_band_jam.clear_cache()
+    jam_energy_band.clear_cache()
     monkeypatch.setattr(type(system), "minimize", staticmethod(staged_minimize))
     try:
-        result = rollback_pe_band_jam(
+        result = jam_energy_band(
             state,
             system,
             pe_tol=1.0,
@@ -549,7 +473,7 @@ def test_rollback_halves_increment_after_finite_step_exhaustion(monkeypatch):
             minimizer_kwargs={"max_steps": 1},
         )
     finally:
-        rollback_pe_band_jam.clear_cache()
+        jam_energy_band.clear_cache()
 
     assert result.converged
     assert result.steps == 3
@@ -559,68 +483,7 @@ def test_rollback_halves_increment_after_finite_step_exhaustion(monkeypatch):
     ) == pytest.approx(float(phi_initial) + 0.1)
 
 
-def test_pressure_nan_is_not_accepted_as_target(monkeypatch):
-    state = jd.State.create(
-        pos=jnp.asarray([[0.0, 0.0], [2.0, 0.0]]), rad=jnp.asarray([0.2, 0.2])
-    )
-    system = jd.System.create(state=state, collider_type="naive")
-    monkeypatch.setattr(
-        "jaxdem.utils.jamming.compute_contact_pressure",
-        lambda st, sy: (st, sy, jnp.asarray(jnp.nan)),
-    )
-    result = pressure_bisection_jam(
-        state,
-        system,
-        n_jamming_steps=2,
-        verbose=False,
-        minimizer_kwargs={"max_steps": 1},
-    )
-    assert result.reason == JamReason.NONFINITE
-
-
-def test_accepted_pressure_trial_is_returned_without_extra_relaxation(monkeypatch):
-    state = jd.State.create(
-        pos=jnp.asarray([[0.0, 0.0], [2.0, 0.0]]), rad=jnp.asarray([0.2, 0.2])
-    )
-    system = jd.System.create(state=state, collider_type="naive")
-    original = type(system).minimize
-    calls = 0
-
-    def staged_minimize(state, system, **kwargs):
-        nonlocal calls
-        calls += 1
-        result = original(state, system, **kwargs)
-        if calls > 1:
-            return replace(
-                result,
-                energy=jnp.asarray(jnp.nan),
-                reason=jnp.asarray(TerminationReason.NONFINITE),
-                info=result.info._replace(
-                    converged=jnp.asarray(False),
-                    finite=jnp.asarray(False),
-                    status=jnp.asarray(NONFINITE),
-                ),
-            )
-        return result
-
-    monkeypatch.setattr(type(system), "minimize", staticmethod(staged_minimize))
-    monkeypatch.setattr(
-        "jaxdem.utils.jamming.compute_contact_pressure",
-        lambda st, sy: (st, sy, jnp.asarray(1.005e-7)),
-    )
-    result = pressure_bisection_jam(
-        state,
-        system,
-        n_jamming_steps=2,
-        verbose=False,
-        minimizer_kwargs={"max_steps": 1},
-    )
-    assert calls == 1
-    assert result.reason == JamReason.TARGET_REACHED
-    assert result.converged
-
-
-def test_pe_band_info_survives_jit_vmap():
+def test_energy_band_info_survives_jit_vmap():
     pos = jnp.array([[0.0, 0.0], [1.1, 0.0]])
     state = jd.State.create(pos=pos, rad=jnp.full(2, 0.5))
     _, template = _lattice()
@@ -636,7 +499,7 @@ def test_pe_band_info_survives_jit_vmap():
 
     def run(separation):
         trial = replace(state, pos_c=state.pos_c.at[1, 0].set(separation))
-        return pe_band_jam(
+        return jam_energy_band(
             trial,
             system,
             minimizer_kwargs={"max_steps": 0},
@@ -656,7 +519,7 @@ def test_pe_band_info_survives_jit_vmap():
 def test_jamming_rejects_invalid_options():
     state, system = _nonfinite_system()
     with pytest.raises(TypeError, match="n_minimization_steps"):
-        bisection_jam(
+        jam_bisection(
             state,
             system,
             verbose=False,
@@ -664,11 +527,11 @@ def test_jamming_rejects_invalid_options():
         )
     for factor in (1.0, 0.5, np.inf):
         with pytest.raises(ValueError, match="pe_band_factor"):
-            bisection_jam(state, system, pe_band_factor=factor, verbose=False)
+            jam_bisection(state, system, pe_band_factor=factor, verbose=False)
     for kwargs in (
         {"pe_band_factor": 1.0},
         {"packing_fraction_increment": 0.0},
         {"increment_growth_factor": 0.5},
     ):
         with pytest.raises(ValueError):
-            rollback_pe_band_jam(state, system, verbose=False, **kwargs)
+            jam_energy_band(state, system, verbose=False, **kwargs)
