@@ -21,7 +21,6 @@ from .contacts import (
     get_rattler_ids,
     remove_rattlers,
 )
-from .dispersity import get_polydisperse_radii
 from .dynamical_matrix import (
     bonded_hessian,
     clump_non_bonded_hessian,
@@ -29,7 +28,6 @@ from .dynamical_matrix import (
     pair_non_bonded_hessian,
     zero_mode_mask,
 )
-from .dynamics_routines import run_packing_fraction_protocol
 from .environment import (
     advance_action,
     cross_lidar_2d,
@@ -79,9 +77,7 @@ from .post_processing import (
     SphereContactNetwork,
     analyze_packing,
 )
-from .random_state import random_state
 from .randomize_orientations import randomize_orientations
-from .rollout_schedules import make_save_steps_linear, make_save_steps_pseudolog
 from .serialization import decode_callable, encode_callable
 from .thermal import (
     compute_energy,
@@ -149,7 +145,6 @@ __all__ = [
     "generate_torus_mesh",
     "get_contacts",
     "get_group_contacts",
-    "get_polydisperse_radii",
     "get_rattler_ids",
     "grid_state",
     "jam_bisection",
@@ -161,18 +156,14 @@ __all__ = [
     "load_legacy_simulation",
     "load_legacy_state",
     "load_legacy_system",
-    "make_save_steps_linear",
-    "make_save_steps_pseudolog",
     "measure_neighbor_candidates",
     "non_bonded_hessian",
     "norm",
     "norm2",
     "pair_non_bonded_hessian",
     "quasistatic_compress_to_packing_fraction",
-    "random_state",
     "randomize_orientations",
     "remove_rattlers",
-    "run_packing_fraction_protocol",
     "save",
     "scale_to_packing_fraction",
     "scale_to_temperature",

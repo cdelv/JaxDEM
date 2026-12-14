@@ -10,10 +10,10 @@ axes:
   ``linear_integrator_type="verlet_rescaling"`` rescales velocities to hold
   kinetic temperature :math:`T = 2K / (f k_B)` fixed on a chosen cadence,
   while ``"verlet"`` lets temperature fluctuate freely.
-* **Density control** is an outer protocol:
-  :func:`~jaxdem.utils.dynamics_routines.run_packing_fraction_protocol`
-  integrates in chunks and rescales the periodic box along a per-frame
-  :math:`\phi(t)` schedule.
+* **Density control** is an outer loop: integrate in chunks and rescale the
+  periodic box with
+  :func:`~jaxdem.utils.packing_utils.scale_to_packing_fraction` along a
+  per-frame :math:`\phi(t)` schedule.
 
 Below we apply the same sinusoidal packing-fraction cycle to both integrators
 and compare their kinetic-temperature histories.
@@ -28,8 +28,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import jaxdem as jdem
-from jaxdem.utils.dynamics_routines import run_packing_fraction_protocol
-from jaxdem.utils.packing_utils import compute_packing_fraction
+from jaxdem.utils.packing_utils import (
+    compute_packing_fraction,
+    scale_to_packing_fraction,
+)
 from jaxdem.utils.thermal import compute_temperature, set_temperature
 
 # %%
@@ -91,6 +93,19 @@ def build_state_system(
     return jdem.System.initialize(state, system)
 
 
+def run_density_cycle(
+    state: jdem.State, system: jdem.System
+) -> tuple[jdem.State, jdem.System]:
+    """Integrate, rescale the box, and refresh forces once per saved frame."""
+    frames = []
+    for stride, phi in zip(strides, phi_at_frames, strict=True):
+        state, system = jdem.System.step_dynamic(state, system, n=int(stride))
+        state, system = scale_to_packing_fraction(state, system, float(phi))
+        state, system = jdem.System.evaluate_forces(state, system)
+        frames.append((state, system))
+    return jax.tree.map(lambda *leaves: jnp.stack(leaves), *frames)
+
+
 def measure_traces(traj_state: jdem.State, traj_system: jdem.System):
     temp = np.asarray(
         jax.vmap(
@@ -108,9 +123,7 @@ def measure_traces(traj_state: jdem.State, traj_system: jdem.System):
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 st_bare, sys_bare = build_state_system("verlet")
-_, _, (traj_bare_s, traj_bare_sys) = run_packing_fraction_protocol(
-    st_bare, sys_bare, strides=strides, phi_at_frames=phi_at_frames
-)
+traj_bare_s, traj_bare_sys = run_density_cycle(st_bare, sys_bare)
 bare_T, bare_phi = measure_traces(traj_bare_s, traj_bare_sys)
 
 st_ctrl, sys_ctrl = build_state_system(
@@ -123,9 +136,7 @@ st_ctrl, sys_ctrl = build_state_system(
         k_B=1.0,
     ),
 )
-_, _, (traj_ctrl_s, traj_ctrl_sys) = run_packing_fraction_protocol(
-    st_ctrl, sys_ctrl, strides=strides, phi_at_frames=phi_at_frames
-)
+traj_ctrl_s, traj_ctrl_sys = run_density_cycle(st_ctrl, sys_ctrl)
 ctrl_T, ctrl_phi = measure_traces(traj_ctrl_s, traj_ctrl_sys)
 
 print(f"Bare Verlet     : T in [{bare_T.min():.3f}, {bare_T.max():.3f}]")
@@ -140,7 +151,9 @@ scene_systems = {"Bare Verlet": traj_bare_sys, "Velocity rescaling": traj_ctrl_s
 
 times = np.cumsum(strides) * dt
 fig, axes = plt.subplots(2, 1, figsize=(7.5, 4.8), sharex=True, layout="constrained")
-axes[0].plot(times, bare_phi, "o-", ms=3, color="tab:green", label=r"Measured $\phi(t)$")
+axes[0].plot(
+    times, bare_phi, "o-", ms=3, color="tab:green", label=r"Measured $\phi(t)$"
+)
 axes[0].set(ylabel=r"Packing fraction $\phi$", title="Imposed sinusoidal density cycle")
 axes[0].legend(fontsize="small")
 

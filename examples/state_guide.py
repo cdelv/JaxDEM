@@ -180,7 +180,9 @@ s2 = jdem.State.create(pos=jnp.array([[0.1, 0.0]]), vel=jnp.array([[0.1, 0.0]]))
 s3 = jdem.State.create(pos=jnp.array([[0.2, 0.0]]), mass=jnp.array([3.3]))
 
 stacked = jdem.State.stack([s1, s2, s3])
-print(f"Stacked shape (B, N, dim): {stacked.pos.shape}, batch_size={stacked.batch_size}")
+print(
+    f"Stacked shape (B, N, dim): {stacked.pos.shape}, batch_size={stacked.batch_size}"
+)
 unstacked = jdem.State.unstack(stacked)
 print(f"Unstacked count: {len(unstacked)}, first pos: {unstacked[0].pos}")
 
@@ -196,9 +198,8 @@ print(f"Trajectory of batches (T, B, N, dim): {traj_of_batches.pos.shape}")
 # %%
 # State Generators
 # ~~~~~~~~~~~~~~~~
-# :py:mod:`jaxdem.utils` includes quick helpers for initial states, such as
-# :py:func:`~jaxdem.utils.random_state` and :py:func:`~jaxdem.utils.grid_state`:
+# :py:mod:`jaxdem.utils` includes a quick helper for lattice initial states,
+# :py:func:`~jaxdem.utils.grid_state`:
 
-rand_state = jdem.utils.random_state(dim=3, N=4)
 grid = jdem.utils.grid_state(n_per_axis=(2, 2), spacing=2.5)
-print("random_state shape:", rand_state.pos.shape, "| grid_state shape:", grid.pos.shape)
+print("grid_state shape:", grid.pos.shape)
