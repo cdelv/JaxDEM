@@ -78,10 +78,10 @@ def test_full_and_non_rattler_summaries_and_species(backend):
     np.testing.assert_array_equal(reduced.state.clump_id, [0, 3, 1, 2])
     np.testing.assert_allclose(reduced.state.pos, state.pos[1:])
     np.testing.assert_array_equal(full.sphere_contact_counts, [0, 3, 3, 3, 3])
-    np.testing.assert_array_equal(full.vertex_contact_counts, [3, 3, 3, 0, 3])
-    np.testing.assert_array_equal(reduced.vertex_contact_counts, [3, 3, 3, 3])
+    np.testing.assert_array_equal(full.sphere_contacts_per_clump, [3, 3, 3, 0, 3])
+    np.testing.assert_array_equal(reduced.sphere_contacts_per_clump, [3, 3, 3, 3])
     assert full.mean_clump_contacts == pytest.approx(12 / 5)
-    assert reduced.mean_vertex_contacts == 3
+    assert reduced.mean_sphere_contacts_per_clump == 3
     assert reduced.isostatic_coordination == 3
     assert reduced.satisfies_isostatic_count
     assert not full.satisfies_isostatic_count
@@ -181,7 +181,7 @@ def test_empty_and_all_rattler_packings(dim, n):
     assert empty.hessian.shape == empty.eigenvectors.shape == (0, 0)
     assert empty.eigenvalues.shape == (0,)
     assert empty.zero_mode_count == empty.negative_mode_count == 0
-    assert np.isnan(empty.mean_vertex_contacts)
+    assert np.isnan(empty.mean_sphere_contacts_per_clump)
     assert not empty.satisfies_isostatic_count
     assert float(empty.packing_fraction) == float(empty.effective_packing_fraction) == 0
     assert result.full.zero_mode_count == n * dim
@@ -411,7 +411,7 @@ def test_group_friction_and_intrinsic_moments(force, coincident, expected):
 @pytest.mark.parametrize("dim", [2, 3])
 def test_group_moments_shift_from_member_coms_to_periodic_centroid(dim):
     pos = np.pad(np.array([[7.8, 1.0], [0.2, 1.0], [0.8, 1.0]]), ((0, 0), (0, dim - 2)))
-    state = jd.State.create(pos=pos, rad=jnp.full(3, 0.5))
+    state = jd.State.create(pos=pos, rad=jnp.full(3, 0.5), bond_id=[[1], [0], [-1]])
     force = jnp.zeros((2, dim)).at[:, 1].set(jnp.array([1.0, -1.0]))
     torque = jnp.zeros((2, 1 if dim == 2 else 3)).at[:, -1].set(0.3)
     system = make_system(state)
@@ -425,7 +425,7 @@ def test_group_moments_shift_from_member_coms_to_periodic_centroid(dim):
         ),
     )
     _, _, groups = contact.get_group_contacts(
-        state, system, group_by=jnp.array([7, 7, 8]), contacts=data
+        state, system, level="body", contacts=data
     )
     np.testing.assert_allclose(groups.torques[:, -1], [0.1, 0.3], atol=1e-6)
     np.testing.assert_allclose(groups.displacements[:, 0], [-0.8, 0.8], atol=1e-6)

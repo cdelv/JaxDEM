@@ -125,18 +125,18 @@ class PackingData:
         estimate. The latter assigns each clump a disk/sphere whose diameter
         is its mean contacting-clump COM distance. Zero mean distance uses the
         clump's stored physical volume. It is not a union-volume measurement.
-    sphere_contact_counts, vertex_contact_counts, clump_contact_counts
-        Force-bearing coordination per sphere, constituent contacts per clump,
+    sphere_contact_counts, sphere_contacts_per_clump, clump_contact_counts
+        Force-bearing coordination per sphere, sphere contacts per clump,
         and distinct contacting clumps per clump. Clump arrays are indexed by
         clump ID; means include only occupied clumps, including isolated ones.
-    mean_vertex_contacts, mean_clump_contacts
+    mean_sphere_contacts_per_clump, mean_clump_contacts
         Mean per-clump coordination. NaN for an empty state.
     coordinates, dof_per_clump, global_modes
         Hessian coordinate convention and degrees used in the count criterion.
         Sphere coordinates are translational; clump coordinates include rotation.
     isostatic_coordination, satisfies_isostatic_count
         ``2 * (G * dof_per_clump - global_modes) / G`` and its comparison with
-        mean vertex coordination. This is a count criterion, not a mechanical
+        mean sphere contacts per clump. This is a count criterion, not a mechanical
         stability test. Empty states have NaN coordination and a False result.
     hessian, eigenvalues, eigenvectors
         Dense non-bonded energy Hessian, ascending eigenvalues, and eigenvectors
@@ -163,9 +163,9 @@ class PackingData:
     packing_fraction: jax.Array
     effective_packing_fraction: jax.Array
     sphere_contact_counts: jax.Array
-    vertex_contact_counts: jax.Array
+    sphere_contacts_per_clump: jax.Array
     clump_contact_counts: jax.Array
-    mean_vertex_contacts: float
+    mean_sphere_contacts_per_clump: float
     mean_clump_contacts: float
     coordinates: str
     dof_per_clump: int
@@ -242,7 +242,9 @@ def _packing_data(
     n_slots = original_clump_ids.size
     clump_positions = jnp.full((n_slots, state.dim), jnp.nan, dtype=state.pos_c.dtype)
     clump_positions = clump_positions.at[clump_ids].set(state.pos_c[first])
-    state, system, groups = contact.get_group_contacts(state, system, contacts=data)
+    state, system, groups = contact.get_group_contacts(
+        state, system, level="clump", contacts=data
+    )
     sphere_network = SphereContactNetwork(
         pair_ids=data.pair_ids,
         row_offsets=_row_offsets(data.pair_ids, state.N),
@@ -272,11 +274,11 @@ def _packing_data(
     state, system, sphere_counts = contact.count_sphere_contacts(
         state, system, contacts=data
     )
-    vertex_counts = jax.ops.segment_sum(
-        sphere_counts, state.clump_id, num_segments=n_slots
+    state, system, per_clump = contact.count_sphere_contacts(
+        state, system, level="clump", contacts=data
     )
-    state, system, clump_counts = contact.count_clump_contacts(
-        state, system, contacts=data
+    state, system, clump_counts = contact.count_contacts(
+        state, system, level="clump", contacts=data
     )
     phi = compute_packing_fraction(state, system)
     distance_sum = (
@@ -300,7 +302,7 @@ def _packing_data(
     if state.N:
         state, system, energy = system.collider.compute_potential_energy(state, system)
         _check_search(system)
-    mean_vertex = float(jnp.mean(vertex_counts[clump_ids])) if n_clumps else math.nan
+    mean_per_clump = float(jnp.mean(per_clump[clump_ids])) if n_clumps else math.nan
     mean_clump = float(jnp.mean(clump_counts[clump_ids])) if n_clumps else math.nan
     dof = state.dim + (state.ang_vel.shape[-1] if coordinates == "clump" else 0)
     n_global = global_modes if n_clumps else 0
@@ -338,15 +340,15 @@ def _packing_data(
         packing_fraction=phi,
         effective_packing_fraction=effective_phi,
         sphere_contact_counts=sphere_counts,
-        vertex_contact_counts=vertex_counts,
+        sphere_contacts_per_clump=per_clump,
         clump_contact_counts=clump_counts,
-        mean_vertex_contacts=mean_vertex,
+        mean_sphere_contacts_per_clump=mean_per_clump,
         mean_clump_contacts=mean_clump,
         coordinates=coordinates,
         dof_per_clump=dof,
         global_modes=n_global,
         isostatic_coordination=z_iso,
-        satisfies_isostatic_count=bool(n_clumps and mean_vertex >= z_iso),
+        satisfies_isostatic_count=bool(n_clumps and mean_per_clump >= z_iso),
         hessian=matrix,
         eigenvalues=values,
         eigenvectors=vectors,
@@ -396,7 +398,7 @@ def analyze_packing(
         order, for clump coordinates ``(delta r_c, R*omega)``. It is mapped
         to surviving clumps after removal. Requires clump coordinates.
     zc, check_contact_rank, contact_rank_tol
-        Passed to the matching sphere or clump rattler helper. The default
+        Passed to :func:`get_rattler_ids <jaxdem.utils.contacts.get_rattler_ids>` at the level of ``coordinates``. The default
         contact threshold is ``dof_per_clump + 1``.
     global_modes
         Modes subtracted in the coordination count, default ``dim`` for global
@@ -473,25 +475,17 @@ def analyze_packing(
             )
         scales = jnp.ones(n_slots, dtype=state.pos_c.dtype).at[ids].set(supplied)
     state, system, data = contact.get_contacts(state, system)
+    _, _, rattlers, _ = contact.get_rattler_ids(
+        state,
+        system,
+        level=coordinates,
+        zc=zc,
+        check_contact_rank=check_contact_rank,
+        contact_rank_tol=contact_rank_tol,
+        contacts=data,
+    )
     if coordinates == "sphere":
-        _, _, rattler_spheres, _ = contact.get_sphere_rattler_ids(
-            state,
-            system,
-            zc=zc,
-            check_contact_rank=check_contact_rank,
-            contact_rank_tol=contact_rank_tol,
-            contacts=data,
-        )
-        rattlers = jnp.sort(state.clump_id[rattler_spheres])
-    else:
-        _, _, rattlers, _ = contact.get_clump_rattler_ids(
-            state,
-            system,
-            zc=zc,
-            check_contact_rank=check_contact_rank,
-            contact_rank_tol=contact_rank_tol,
-            contacts=data,
-        )
+        rattlers = jnp.sort(state.clump_id[rattlers])
     non_rattlers = jnp.asarray(ids[~np.isin(ids, np.asarray(rattlers))])
     original_clumps = jnp.full(n_slots, -1, dtype=int).at[ids].set(ids)
     full = _packing_data(
@@ -513,7 +507,7 @@ def analyze_packing(
             np.flatnonzero(~np.isin(np.asarray(state.clump_id), np.asarray(rattlers)))
         )
         reduced_state, reduced_system = contact.remove_rattlers(
-            full.state, full.system, rattlers
+            full.state, full.system, rattlers, level="clump"
         )
         manager = full.system.force_manager
         reduced_system = replace(

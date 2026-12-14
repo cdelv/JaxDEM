@@ -24,7 +24,7 @@ from matplotlib.colors import LinearSegmentedColormap
 
 import jaxdem as jdem
 from common import BG, FRAMES, load, save
-from jaxdem.utils import get_contacts, get_sphere_rattler_ids, remove_rattlers
+from jaxdem.utils import get_contacts, get_rattler_ids, remove_rattlers
 from jaxdem.utils.dynamical_matrix import non_bonded_hessian, zero_mode_mask
 from jaxdem.utils.jamming import jam_bisection
 
@@ -56,9 +56,9 @@ jam = jam_bisection(
 )
 assert bool(jam.converged), (jam.reason, jam.minimizer_reason)
 state, system = jam.jammed_state, jam.jammed_system
-state, system, rattlers, _ = get_sphere_rattler_ids(state, system)
+state, system, rattlers, _ = get_rattler_ids(state, system)
 loose_pos, loose_rad = np.asarray(state.pos[rattlers]), np.asarray(state.rad[rattlers])
-state, system = remove_rattlers(state, system, state.clump_id[rattlers])
+state, system = remove_rattlers(state, system, rattlers)
 state, system, contacts = get_contacts(state, system)
 state, system, hessian = non_bonded_hessian(state, system)
 hessian = np.asarray(hessian)

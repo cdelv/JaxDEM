@@ -87,7 +87,7 @@ def test_direct_reductions_and_contacts_match_force_and_virial(backend, dim, dom
     _, _, stress = jax.jit(contact.compute_contact_stress_tensor)(state, system)
     _, _, reused = contact.compute_contact_stress_tensor(state, system, contacts=data)
     _, _, pressure = jax.jit(contact.compute_contact_pressure)(state, system)
-    _, _, counts = jax.jit(contact.count_sphere_contacts)(state, system)
+    _, _, counts = contact.count_sphere_contacts(state, system)
     np.testing.assert_allclose(stress, expected, rtol=2e-5, atol=1e-8)
     np.testing.assert_allclose(reused, expected, rtol=2e-5, atol=1e-8)
     np.testing.assert_allclose(pressure, np.trace(expected) / dim, rtol=2e-5)
@@ -334,7 +334,7 @@ def test_group_contacts_preserve_cancelling_interactions():
         clump_id=jnp.array([0, 0, 1, 1]),
     )
     system = make_system(state)
-    _, _, groups = contact.get_group_contacts(state, system)
+    _, _, groups = contact.get_group_contacts(state, system, level="clump")
     np.testing.assert_array_equal(groups.pair_ids, [[0, 1], [1, 0]])
     np.testing.assert_allclose(
         groups.forces, 0, atol=1e-14 if jax.config.jax_enable_x64 else 1e-6
@@ -344,13 +344,19 @@ def test_group_contacts_preserve_cancelling_interactions():
     )
     np.testing.assert_array_equal(groups.sphere_counts, [[2, 2], [2, 2]])
     np.testing.assert_array_equal(groups.contact_counts, [2, 2])
-    _, _, vertices = contact.count_vertex_contacts(state, system)
-    _, _, clumps = contact.count_clump_contacts(state, system)
-    np.testing.assert_array_equal(vertices, [2, 2])
+    _, _, per_clump = contact.count_sphere_contacts(state, system, level="clump")
+    _, _, clumps = contact.count_contacts(state, system, level="clump")
+    _, _, spheres = contact.count_contacts(state, system)
+    np.testing.assert_array_equal(per_clump, [2, 2])
     np.testing.assert_array_equal(clumps, [1, 1])
+    np.testing.assert_array_equal(spheres, [1, 1, 1, 1])
+    for level in ("clump", "body"):
+        _, _, same = contact.get_group_contacts(state, system, level=level)
+        np.testing.assert_array_equal(same.pair_ids, groups.pair_ids)
+        np.testing.assert_array_equal(same.forces, groups.forces)
 
 
-def test_bond_components_and_sparse_group_labels_use_periodic_centroids():
+def test_body_level_groups_bonded_spheres_with_periodic_centroids():
     state = jd.State.create(
         pos=[[7.8, 1.0], [0.2, 1.4], [0.9, 1.5], [1.3, 1.9]],
         rad=jnp.full(4, 0.5),
@@ -359,18 +365,25 @@ def test_bond_components_and_sparse_group_labels_use_periodic_centroids():
     system = make_system(state)
     _, system, data = contact.get_contacts(state, system)
     _, _, groups = contact.get_group_contacts(
-        state, system, group_by="bond_id", contacts=data
+        state, system, level="body", contacts=data
     )
-    np.testing.assert_array_equal(groups.group_ids, [0, 1])
-    np.testing.assert_array_equal(groups.pair_ids, [[0, 1], [1, 0]])
+    np.testing.assert_array_equal(groups.group_ids, [0, 2])
+    np.testing.assert_array_equal(groups.pair_ids, [[0, 2], [2, 0]])
     np.testing.assert_allclose(groups.friction, 12 / 41, atol=1e-6)
     np.testing.assert_array_equal(groups.sphere_counts, [[1, 1], [1, 1]])
-    _, _, labeled = contact.get_group_contacts(
-        state, system, group_by=jnp.array([42, 42, 9001, 9001]), contacts=data
+    _, _, neighbors = contact.count_contacts(state, system, level="body", contacts=data)
+    np.testing.assert_array_equal(neighbors, [1, 0, 1, 0])
+    _, _, spheres = contact.get_group_contacts(state, system, contacts=data)
+    np.testing.assert_array_equal(spheres.pair_ids, data.pair_ids)
+    np.testing.assert_array_equal(spheres.displacements, data.displacements)
+    _, _, rattlers, kept = contact.get_rattler_ids(
+        state, system, level="body", zc=1, contacts=data
     )
-    np.testing.assert_array_equal(labeled.group_ids, [42, 9001])
-    np.testing.assert_array_equal(labeled.pair_ids, [[42, 9001], [9001, 42]])
-    assert labeled.forces.shape == (2, 2)
+    assert rattlers.size == 0
+    np.testing.assert_array_equal(kept, [0, 2])
+    reduced, _ = contact.remove_rattlers(state, system, jnp.array([2]), level="body")
+    assert reduced.N == 2
+    np.testing.assert_array_equal(reduced.bond_id, [[1], [0]])
 
 
 def test_clump_rank_uses_contact_torques():
@@ -382,15 +395,16 @@ def test_clump_rank_uses_contact_torques():
     forces = jnp.tile(jnp.array([[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]]), (4, 1))
     torques = jnp.tile(jnp.array([[0.0], [0.0], [1.0]]), (4, 1))
     data = contact.ContactData(pairs, forces, torques, jnp.zeros_like(forces))
-    _, _, rattlers, non_rattlers = contact.get_clump_rattler_ids(
-        state, system, zc=3, check_contact_rank=True, contacts=data
+    _, _, rattlers, non_rattlers = contact.get_rattler_ids(
+        state, system, level="clump", zc=3, check_contact_rank=True, contacts=data
     )
     assert rattlers.size == 0
     np.testing.assert_array_equal(non_rattlers, np.arange(4))
     with pytest.warns(UserWarning, match="No valid particles remain"):
-        _, _, rattlers, non_rattlers = contact.get_clump_rattler_ids(
+        _, _, rattlers, non_rattlers = contact.get_rattler_ids(
             state,
             system,
+            level="clump",
             zc=3,
             check_contact_rank=True,
             contacts=data._replace(torques=jnp.zeros_like(torques)),
@@ -405,19 +419,18 @@ def test_empty_configurations(backend):
     system = make_system(state, backend)
     _, _, data = contact.get_contacts(state, system)
     assert data.pair_ids.shape == (0, 2)
-    for fn in (
-        contact.count_sphere_contacts,
-        contact.count_vertex_contacts,
-        contact.count_clump_contacts,
-    ):
-        _, _, result = fn(state, system)
-        assert result.shape == (0,)
+    for level in ("sphere", "clump", "body"):
+        for fn in (contact.count_sphere_contacts, contact.count_contacts):
+            _, _, result = fn(state, system, level=level)
+            assert result.shape == (0,)
+        _, _, groups = contact.get_group_contacts(state, system, level=level)
+        assert groups.pair_ids.shape == (0, 2)
+        _, _, rattlers, non_rattlers = contact.get_rattler_ids(
+            state, system, level=level
+        )
+        assert rattlers.size == non_rattlers.size == 0
     _, _, pressure = contact.compute_contact_pressure(state, system)
     assert pressure == 0
-    _, _, groups = contact.get_group_contacts(state, system)
-    assert groups.pair_ids.shape == (0, 2)
-    _, _, rattlers, non_rattlers = contact.get_clump_rattler_ids(state, system)
-    assert rattlers.size == non_rattlers.size == 0
 
 
 def test_incomplete_collider_fails_on_host_and_marks_compiled_results():
@@ -433,9 +446,6 @@ def test_incomplete_collider_fails_on_host_and_marks_compiled_results():
     _, returned, pressure = jax.jit(contact.compute_contact_pressure)(state, system)
     assert bool(returned.search_overflow)
     assert jnp.isnan(pressure)
-    _, returned, counts = jax.jit(contact.count_sphere_contacts)(state, system)
-    assert bool(returned.search_overflow)
-    np.testing.assert_array_equal(counts, -1)
 
 
 def test_contact_pressure_uses_explicit_volume():

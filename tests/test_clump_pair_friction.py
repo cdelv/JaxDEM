@@ -26,9 +26,8 @@ import pytest
 
 import jaxdem as jd
 from jaxdem.utils import (
-    get_clump_rattler_ids,
     get_group_contacts,
-    get_sphere_rattler_ids,
+    get_rattler_ids,
 )
 
 
@@ -111,7 +110,7 @@ def test_offset_contact_gives_analytical_friction() -> None:
     np.testing.assert_allclose(world_pos[1], [2.0, 0.0], atol=1e-14)
     np.testing.assert_allclose(world_pos[2], [2.0, 0.8], atol=1e-14)
 
-    state, system, contacts = get_group_contacts(state, system)
+    state, system, contacts = get_group_contacts(state, system, level="clump")
     np.testing.assert_array_equal(contacts.pair_ids, [[0, 1], [1, 0]])
 
     # The only contributing sphere-pair force on clump 0 points in -y.
@@ -135,7 +134,7 @@ def test_periodic_radial_contact_uses_minimum_image_axis() -> None:
     )
     system = _build_system(state, box_size=10.0)
 
-    state, system, contacts = get_group_contacts(state, system)
+    state, system, contacts = get_group_contacts(state, system, level="clump")
     np.testing.assert_array_equal(contacts.pair_ids, [[0, 1], [1, 0]])
     np.testing.assert_allclose(
         contacts.forces[0],
@@ -165,17 +164,15 @@ def test_friction_builds_an_uninitialized_force_cache() -> None:
         },
     )
 
-    state, system, contacts = get_group_contacts(state, system)
+    state, system, contacts = get_group_contacts(state, system, level="clump")
     np.testing.assert_array_equal(contacts.pair_ids, [[0, 1], [1, 0]])
     np.testing.assert_allclose(contacts.forces[0], [-0.2, 0.0], atol=1e-14)
     np.testing.assert_allclose(contacts.friction, 0.0, atol=1e-14)
     assert int(system.collider.n_build_times) == 1
 
 
-@pytest.mark.parametrize(
-    "rattler_fn", [get_sphere_rattler_ids, get_clump_rattler_ids]
-)
-def test_rattlers_include_bodies_disconnected_by_removal(rattler_fn) -> None:
+@pytest.mark.parametrize("level", ["sphere", "clump", "body"])
+def test_rattlers_include_bodies_disconnected_by_removal(level) -> None:
     """A sphere or clump that loses its last contact during pruning is still a rattler."""
     pos = jnp.array([[0.0, 0.0], [0.8, 0.0], [1.6, 0.0]])
     state = jd.State.create(
@@ -187,7 +184,9 @@ def test_rattlers_include_bodies_disconnected_by_removal(rattler_fn) -> None:
     system = _build_system(state, box_size=10.0)
 
     with pytest.warns(UserWarning, match="No valid particles remain"):
-        state, system, rattler_ids, non_rattler_ids = rattler_fn(state, system, zc=2)
+        state, system, rattler_ids, non_rattler_ids = get_rattler_ids(
+            state, system, level=level, zc=2
+        )
 
     np.testing.assert_array_equal(np.asarray(rattler_ids), [0, 1, 2])
     assert non_rattler_ids.size == 0
@@ -204,13 +203,11 @@ def test_sphere_rattlers_optionally_remove_rank_deficient_particles() -> None:
     )
     system = _build_system(state, box_size=10.0)
 
-    state, system, rattler_ids, non_rattler_ids = get_sphere_rattler_ids(
-        state, system, zc=1
-    )
+    state, system, rattler_ids, non_rattler_ids = get_rattler_ids(state, system, zc=1)
     assert rattler_ids.size == 0
     np.testing.assert_array_equal(np.asarray(non_rattler_ids), [0, 1])
 
-    state, system, rattler_ids, non_rattler_ids = get_sphere_rattler_ids(
+    state, system, rattler_ids, non_rattler_ids = get_rattler_ids(
         state, system, zc=1, check_contact_rank=True
     )
     np.testing.assert_array_equal(np.asarray(rattler_ids), [0, 1])
@@ -244,14 +241,14 @@ def test_clump_rattlers_optionally_remove_rank_deficient_clumps() -> None:
     )
     system = _build_system(state, box_size=10.0)
 
-    state, system, rattler_ids, non_rattler_ids = get_clump_rattler_ids(
-        state, system, zc=1
+    state, system, rattler_ids, non_rattler_ids = get_rattler_ids(
+        state, system, level="clump", zc=1
     )
     assert rattler_ids.size == 0
     np.testing.assert_array_equal(np.asarray(non_rattler_ids), [0, 1])
 
-    state, system, rattler_ids, non_rattler_ids = get_clump_rattler_ids(
-        state, system, zc=1, check_contact_rank=True
+    state, system, rattler_ids, non_rattler_ids = get_rattler_ids(
+        state, system, level="clump", zc=1, check_contact_rank=True
     )
     np.testing.assert_array_equal(np.asarray(rattler_ids), [0, 1])
     assert non_rattler_ids.size == 0

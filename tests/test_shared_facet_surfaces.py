@@ -243,7 +243,7 @@ def test_removing_nodes_remaps_faces_and_promotes_surviving_shared_incidence():
     system = jdem.System.create(
         state=state, collider_type="naive", force_model_type="sphere_facet_spring"
     )
-    reduced, _ = remove_rattlers(state, system, jnp.array([1]))
+    reduced, _ = remove_rattlers(state, system, jnp.array([1]), level="clump")
     np.testing.assert_array_equal(reduced.facet_id, [2, 2])
     np.testing.assert_array_equal(reduced.facet_vertices, [[1, 0], [1, 0]])
     np.testing.assert_array_equal(reduced.facet_ids_extra, -1)

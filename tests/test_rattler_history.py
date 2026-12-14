@@ -155,7 +155,9 @@ def test_cundall_strack_history_and_pair_forces_survive_removal(dim, backend, re
     assert any(np.any(h[:dim] != 0.0) for h, _, _ in before.values())
     kept = np.flatnonzero(~np.isin(state.clump_id, removed))
 
-    reduced, updated = remove_rattlers(state, system, jnp.asarray(removed, dtype=int))
+    reduced, updated = remove_rattlers(
+        state, system, jnp.asarray(removed, dtype=int), level="clump"
+    )
 
     updated.check_overflow()
     _assert_preserved(before, reduced, updated, kept)
@@ -190,7 +192,9 @@ def test_nonvector_and_composite_history_survives_removal(composition):
     system = replace(system, collider=replace(col, history=jnp.asarray(history)))
     before = _pairs(state, system)
 
-    reduced, updated = remove_rattlers(state, system, jnp.array([0, 2, 5]))
+    reduced, updated = remove_rattlers(
+        state, system, jnp.array([0, 2, 5]), level="clump"
+    )
 
     _assert_preserved(before, reduced, updated, [1, 3, 4])
 
@@ -199,7 +203,7 @@ def test_removing_whole_clumps_preserves_member_pairs_and_body_forces():
     state, system = _system(clumps=True)
     before = _pairs(state, system)
 
-    reduced, updated = remove_rattlers(state, system, jnp.array([0, 2]))
+    reduced, updated = remove_rattlers(state, system, jnp.array([0, 2]), level="clump")
 
     actual = _assert_preserved(before, reduced, updated, [2, 3, 6, 7])
     np.testing.assert_array_equal(reduced.clump_id, [0, 0, 1, 1])
@@ -216,7 +220,7 @@ def test_new_pairs_receive_force_law_initial_history():
     moved = replace(state, pos_c=state.pos_c.at[5].set(jnp.array([0.4, -0.6])))
     kept = [1, 3, 4, 5]
 
-    reduced, updated = remove_rattlers(moved, system, jnp.array([0, 2]))
+    reduced, updated = remove_rattlers(moved, system, jnp.array([0, 2]), level="clump")
 
     actual = _pairs(reduced, updated)
     assert any(i == 3 or j == 3 for i, j in actual)
@@ -231,7 +235,9 @@ def test_new_pairs_receive_force_law_initial_history():
 def test_removing_every_particle_returns_empty_history():
     state, system = _system()
 
-    reduced, updated = remove_rattlers(state, system, jnp.arange(state.N))
+    reduced, updated = remove_rattlers(
+        state, system, jnp.arange(state.N), level="clump"
+    )
 
     assert reduced.N == 0
     assert updated.collider.history.shape == (0, 4)
@@ -242,7 +248,9 @@ def test_removal_before_first_cache_build_initializes_history():
     law = MatrixHistorySpring()
     state, system = _system(law=law, initialized=False)
 
-    reduced, updated = remove_rattlers(state, system, jnp.array([0, 2, 5]))
+    reduced, updated = remove_rattlers(
+        state, system, jnp.array([0, 2, 5]), level="clump"
+    )
 
     actual = _pairs(reduced, updated)
     assert actual
@@ -254,7 +262,9 @@ def test_stateless_force_removal_preserves_pair_forces():
     state, system = _system(law=jd.forces.SpringForce())
     before = _pairs(state, system)
 
-    reduced, updated = remove_rattlers(state, system, jnp.array([0, 2, 5]))
+    reduced, updated = remove_rattlers(
+        state, system, jnp.array([0, 2, 5]), level="clump"
+    )
 
     _assert_preserved(before, reduced, updated, [1, 3, 4])
     assert updated.collider.history.shape == (reduced.N * state.N, 0)
@@ -282,7 +292,9 @@ def test_removal_reports_overflow_when_reduced_pool_cannot_hold_surviving_pairs(
     system.check_overflow()
     before = _pairs(state, system)
 
-    reduced, updated = remove_rattlers(state, system, jnp.array([3, 4, 5]))
+    reduced, updated = remove_rattlers(
+        state, system, jnp.array([3, 4, 5]), level="clump"
+    )
 
     assert updated.search_overflow and updated.collider.overflow
     with pytest.raises(RuntimeError, match="overflow"):

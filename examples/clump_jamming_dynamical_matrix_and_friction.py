@@ -8,10 +8,10 @@ This is the rigid-clump counterpart of
 specific to multi-sphere rigid bodies (which carry :math:`d_f = 3` degrees of
 freedom per body in 2D and :math:`6` in 3D):
 
-1. **Vertex vs clump contacts:**
-   :func:`~jaxdem.utils.contacts.count_vertex_contacts` counts constituent
-   sphere contacts, whereas :func:`~jaxdem.utils.contacts.count_clump_contacts`
-   counts distinct neighboring bodies.
+1. **Sphere vs clump contacts:**
+   :func:`~jaxdem.utils.contacts.count_sphere_contacts` counts constituent
+   sphere contacts, whereas :func:`~jaxdem.utils.contacts.count_contacts`
+   counts distinct neighboring bodies. Both take ``level="clump"``.
 2. **Rigid-body Hessian:**
    :func:`~jaxdem.utils.dynamical_matrix.clump_non_bonded_hessian` builds the
    :math:`(d_f N_b \times d_f N_b)` Hessian with optional ``rotation_scale`` to
@@ -32,11 +32,11 @@ import numpy as np
 
 import jaxdem as jdem
 from jaxdem.utils import (
-    count_clump_contacts,
-    count_vertex_contacts,
-    get_clump_rattler_ids,
+    count_contacts,
+    count_sphere_contacts,
     get_contacts,
     get_group_contacts,
+    get_rattler_ids,
     remove_rattlers,
 )
 from jaxdem.utils.dynamical_matrix import clump_non_bonded_hessian, zero_mode_mask
@@ -91,25 +91,31 @@ if not bool(result.converged):
 state, system = result.jammed_state, result.jammed_system
 print(
     f"Jammed nominal phi_J = {float(result.packing_fraction):.6f}, "
-    f"E / vertex sphere = {float(result.potential_energy):.3e}"
+    f"E / sphere = {float(result.potential_energy):.3e}"
 )
 
 # %%
-# 2) Vertex Contacts, Clump Contacts, and Rattler Removal
+# 2) Sphere Contacts, Clump Contacts, and Rattler Removal
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-# ``get_clump_rattler_ids`` already returns clump IDs (ready to pass straight
-# to :func:`~jaxdem.utils.contacts.remove_rattlers`), removing bodies with
-# fewer than ``dim + dim_rot + 1 = 4`` vertex contacts in 2D:
+# With ``level="clump"``, ``get_rattler_ids`` returns clump IDs (ready to pass
+# straight to :func:`~jaxdem.utils.contacts.remove_rattlers`), removing bodies
+# with fewer than ``dim + dim_rot + 1 = 4`` sphere contacts in 2D:
 
 state, system, contacts = get_contacts(state, system)
-state, system, vertex_counts = count_vertex_contacts(state, system, contacts=contacts)
-state, system, clump_counts = count_clump_contacts(state, system, contacts=contacts)
-state, system, rattler_ids, _ = get_clump_rattler_ids(state, system, contacts=contacts)
-print("Vertex contacts per clump   :", np.asarray(vertex_counts))
+state, system, sphere_counts = count_sphere_contacts(
+    state, system, level="clump", contacts=contacts
+)
+state, system, clump_counts = count_contacts(
+    state, system, level="clump", contacts=contacts
+)
+state, system, rattler_ids, _ = get_rattler_ids(
+    state, system, level="clump", contacts=contacts
+)
+print("Sphere contacts per clump   :", np.asarray(sphere_counts))
 print("Neighboring clumps per clump:", np.asarray(clump_counts))
 print("Rattler clump IDs           :", np.asarray(rattler_ids))
 
-state_nr, system_nr = remove_rattlers(state, system, rattler_ids)
+state_nr, system_nr = remove_rattlers(state, system, rattler_ids, level="clump")
 
 # %%
 # 3) Rigid-Body Hessian (with ``rotation_scale``)
@@ -142,15 +148,19 @@ print(
 # :func:`~jaxdem.utils.contacts.get_group_contacts` returns directed clump
 # pairs; filter ``I < J`` to count each physical pair once:
 
-state_nr, system_nr, groups = get_group_contacts(state_nr, system_nr)
+state_nr, system_nr, groups = get_group_contacts(state_nr, system_nr, level="clump")
 pairs = np.asarray(groups.pair_ids)
 unique = pairs[:, 0] < pairs[:, 1]
 mu_values = np.asarray(groups.friction)[unique]
 finite_mu = np.sort(mu_values[np.isfinite(mu_values)])
 print("Unique contacting clump pairs:", len(pairs[unique]))
-print("Participating spheres per side:", np.asarray(groups.sphere_counts)[unique].tolist())
+print(
+    "Participating spheres per side:", np.asarray(groups.sphere_counts)[unique].tolist()
+)
 if len(finite_mu):
-    print(f"Geometric friction mu: mean={finite_mu.mean():.3f}, max={finite_mu.max():.3f}")
+    print(
+        f"Geometric friction mu: mean={finite_mu.mean():.3f}, max={finite_mu.max():.3f}"
+    )
 
 # %%
 # Summary Plots
@@ -190,7 +200,9 @@ axes[0].grid(alpha=0.2)
 if len(finite_mu):
     y = np.arange(1, len(finite_mu) + 1) / len(finite_mu)
     axes[1].step(np.r_[0.0, finite_mu], np.r_[0.0, y], where="post", color="tab:purple")
-    axes[1].plot(finite_mu, y, "o", color="tab:purple", label=f"{len(finite_mu)} clump pairs")
+    axes[1].plot(
+        finite_mu, y, "o", color="tab:purple", label=f"{len(finite_mu)} clump pairs"
+    )
     axes[1].legend(fontsize="small")
 axes[1].set(
     xlabel=r"Geometric friction $\mu = |F_t| / |F_n|$",

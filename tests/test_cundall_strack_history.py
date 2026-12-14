@@ -1030,7 +1030,7 @@ def test_resolved_contacts_convert_to_generic_contact_data() -> None:
     np.testing.assert_array_equal(system.collider.history, history)
 
     _, _, counts = jd.utils.count_sphere_contacts(state, system, contacts=contacts)
-    _, _, rattlers, non_rattlers = jd.utils.get_sphere_rattler_ids(
+    _, _, rattlers, non_rattlers = jd.utils.get_rattler_ids(
         state, system, zc=1, contacts=contacts
     )
     np.testing.assert_array_equal(counts, [1, 1, 0])

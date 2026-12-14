@@ -3,8 +3,23 @@
 """Contact forces, stress, coordination, friction, and rattler analysis.
 
 Diagnostics use the configured collider and evaluate the force law without
-advancing contact history. Scalar and per-particle summaries traverse pairs
-directly. Individual contacts are collected only for analyses that need them.
+advancing contact history. :func:`get_contacts` collects the sphere contacts
+once; counts, grouped contacts, friction, and rattlers are host-side functions
+of that list. Only the stress has a compiled reduction that needs no list.
+
+Network functions take ``level``, which selects the nodes of the network:
+
+``"sphere"``
+    Every sphere is a node.
+``"clump"``
+    Every rigid body is a node. A free sphere is its own clump.
+``"body"``
+    Every set of spheres joined by bonds or by clump membership is a node,
+    such as a deformable particle. Without bonds this is the clump level.
+
+Node IDs are sphere indices at the sphere level and clump IDs at the clump
+level. A body's ID is the smallest clump ID among its members, so the levels
+coincide whenever a state has no clumps or no bonds.
 """
 
 from __future__ import annotations
@@ -16,7 +31,7 @@ import math
 import warnings
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import numpy as np
 
@@ -29,11 +44,12 @@ from ._pair_candidates import (
     _validate_state,
 )
 from .linalg import cross, dot, norm
-from .packing_utils import _host_body_grouping
 
 if TYPE_CHECKING:
     from ..state import State
     from ..system import System
+
+Level = Literal["sphere", "clump", "body"]
 
 
 class ContactData(NamedTuple):
@@ -68,31 +84,34 @@ class ContactData(NamedTuple):
 
 
 class GroupContactData(NamedTuple):
-    """Sparse directed group interactions, with one row per contacting pair.
+    """Sparse directed contacts between nodes, one row per contacting pair.
 
     Attributes
     ----------
     group_ids : jax.Array
-        Sorted group labels, including groups with no contacts.
+        Sorted node IDs at the requested level, including nodes with no
+        contacts.
     pair_ids : jax.Array
-        Original group labels ``(I, J)``, shape ``(K, 2)``.
+        Node IDs ``(I, J)``, shape ``(K, 2)``.
     forces : jax.Array
-        Total force on group ``I`` from group ``J``, shape ``(K, dim)``.
+        Total force on node ``I`` from node ``J``, shape ``(K, dim)``.
     torques : jax.Array
-        Total moment about the source group centroid, shape ``(K, 1 | 3)``.
+        Total moment about the reference point of ``I``, shape ``(K, 1 | 3)``.
         Includes intrinsic torques and force lever arms.
     displacements : jax.Array
-        Domain-aware displacement from centroid ``J`` to centroid ``I``,
-        shape ``(K, dim)``. For clumps these are COM displacements.
+        Domain-aware displacement from the reference point of ``J`` to that
+        of ``I``, shape ``(K, dim)``. The reference point is the sphere
+        center, the clump COM, or the mean ``pos_c`` of a body's members.
     friction : jax.Array
-        Magnitude ratio ``|F_t| / |F_n|`` relative to the group-centroid
-        axis, shape ``(K,)``. A purely tangential nonzero force has ratio
-        infinity. Zero net force has ratio zero. Coincident centroids with
-        nonzero net force have ratio NaN because the axis is undefined.
+        Magnitude ratio ``|F_t| / |F_n|`` relative to the axis joining the
+        reference points, shape ``(K,)``. A purely tangential nonzero force
+        has ratio infinity. Zero net force has ratio zero. Coincident
+        reference points with nonzero net force have ratio NaN because the
+        axis is undefined.
     sphere_counts : jax.Array
         Number of distinct participating spheres on each side, shape ``(K, 2)``.
     contact_counts : jax.Array
-        Number of directed constituent contacts contributing to each row.
+        Number of directed sphere contacts contributing to each row.
     """
 
     group_ids: jax.Array
@@ -130,6 +149,33 @@ def _pair_values(
     return force, torque, jnp.where(valid[:, None], displacement, 0.0)
 
 
+def _body_labels(clump_id: object, bond_id: object) -> np.ndarray:
+    """Dense body label of every sphere, ``int32`` of shape ``(N,)``.
+
+    Bodies are the connected components of the bond graph together with clump
+    membership. Leading batch dimensions are dropped because the topology is
+    shared across a batch.
+    """
+    import scipy.sparse as sp  # type: ignore[import-untyped]
+
+    clump = np.asarray(clump_id)
+    bonds = np.asarray(bond_id)
+    n = clump.shape[-1]
+    if not n:
+        return np.zeros(0, dtype=np.int32)
+    clump = clump.reshape(-1, n)[0]
+    bonds = bonds.reshape(-1, n, bonds.shape[-1])[0]
+    _, first, member = np.unique(clump, return_index=True, return_inverse=True)
+    sources = np.repeat(np.arange(n), bonds.shape[-1])
+    targets = bonds.reshape(-1)
+    bonded = (targets >= 0) & (targets < n)
+    rows = np.concatenate((np.arange(n), sources[bonded]))
+    cols = np.concatenate((first[member.reshape(-1)], targets[bonded]))
+    graph = sp.coo_matrix((np.ones(rows.size), (rows, cols)), shape=(n, n))
+    labels = sp.csgraph.connected_components(graph, directed=False)[1]
+    return np.asarray(labels, dtype=np.int32)
+
+
 def _body_offsets(
     state: State, system: System, group_id: jax.Array | None
 ) -> jax.Array:
@@ -145,7 +191,7 @@ def _body_offsets(
         if not state.N or state.bond_id.shape[-1] == 0:
             return state._pos_p_rot
         group_id = jax.pure_callback(
-            _host_body_grouping,
+            _body_labels,
             jax.ShapeDtypeStruct((state.N,), jnp.int32),  # type: ignore[no-untyped-call]
             state.clump_id,
             state.bond_id,
@@ -173,26 +219,22 @@ def _body_displacements(
     return displacement - (offsets[i] - offsets[j])
 
 
-def _summary_values(
+def _virial_values(
     state: State,
     system: System,
     i: jax.Array,
     j: jax.Array,
     history: jax.Array,
     valid: jax.Array,
-    quantity: str,
-    offsets: jax.Array | None = None,
+    offsets: jax.Array,
 ) -> jax.Array:
     force, _, displacement = _pair_values(state, system, i, j, history, valid)
-    if quantity == "count":
-        return (jnp.any(force != 0, axis=-1) & valid).astype(int)
-    assert offsets is not None
     displacement = _body_displacements(offsets, i, j, displacement)
     virial = displacement[:, :, None] * force[:, None, :]
     return jnp.where((valid & (i < j))[:, None, None], virial, 0.0)
 
 
-def _cell_summary(
+def _cell_virial(
     acc: jax.Array,
     i: jax.Array,
     j: jax.Array,
@@ -201,20 +243,21 @@ def _cell_summary(
     valid: jax.Array,
     *,
     system: System,
-    quantity: str,
-    offsets: jax.Array | None,
+    offsets: jax.Array,
 ) -> jax.Array:
     history = system.force_model.init_history(j.shape, state.dim)
-    return acc + _summary_values(
-        state, system, i, j, history, valid > 0, quantity, offsets
-    )
+    return acc + _virial_values(state, system, i, j, history, valid > 0, offsets)
 
 
-@partial(jax.jit, static_argnames=("quantity",))
-def _reduce_contacts(
-    state: State, system: System, quantity: str, group_id: jax.Array | None = None
+@jax.jit
+def _reduce_virial(
+    state: State, system: System, group_id: jax.Array | None = None
 ) -> tuple[System, jax.Array]:
-    """Reduce the collider's native traversal without collecting a pair array."""
+    """Sum the contact virial over the collider's native pair traversal.
+
+    No pair array is collected. Returns one partial virial per sphere, shape
+    ``(N, dim, dim)``, or NaN when the search overflowed.
+    """
     from ..colliders import (
         Collider,
         DynamicCellList,
@@ -228,12 +271,8 @@ def _reduce_contacts(
 
     system = _prepare_system(state, system)
     collider = system.collider
-    offsets = None if quantity == "count" else _body_offsets(state, system, group_id)
-    initial = (
-        jnp.asarray(0, dtype=int)
-        if quantity == "count"
-        else jnp.zeros((state.dim, state.dim), dtype=state.pos_c.dtype)
-    )
+    offsets = _body_offsets(state, system, group_id)
+    initial = jnp.zeros((state.dim, state.dim), dtype=state.pos_c.dtype)
     if not state.N or type(collider) is Collider:
         rows = jnp.zeros((state.N, *initial.shape), dtype=initial.dtype)
         overflow = jnp.asarray(False)
@@ -241,9 +280,7 @@ def _reduce_contacts(
         sources = pair_sources(collider)
         i = jnp.minimum(sources, state.N - 1)
         j, valid = _valid_pairs(collider.neighbor_list)
-        values = _summary_values(
-            state, system, i, j, collider.history, valid, quantity, offsets
-        )
+        values = _virial_values(state, system, i, j, collider.history, valid, offsets)
         rows = jax.ops.segment_sum(values, sources, num_segments=state.N + 1)[: state.N]
         overflow = collider.overflow
     elif isinstance(collider, (DynamicCellList, DynamicMultiCellList)):
@@ -260,7 +297,7 @@ def _reduce_contacts(
             system,
             cell_size,
             collider.neighbor_mask,
-            partial(_cell_summary, system=system, quantity=quantity, offsets=offsets),
+            partial(_cell_virial, system=system, offsets=offsets),
             initial,
         )
     elif isinstance(collider, NaiveSimulator):
@@ -278,8 +315,8 @@ def _reduce_contacts(
                 neighbors,
                 system.interact_same_bond_id,
             ).astype(bool)
-            return _summary_values(
-                state, system, i, neighbors, row_history, valid, quantity, offsets
+            return _virial_values(
+                state, system, i, neighbors, row_history, valid, offsets
             ).sum(axis=0)
 
         rows = jax.lax.map(row, (neighbors, history), batch_size=min(state.N, 32))
@@ -288,7 +325,7 @@ def _reduce_contacts(
         raise NotImplementedError(
             f"Pair traversal is unavailable for {type(collider).__name__}."
         )
-    rows = jnp.where(overflow, -1 if quantity == "count" else jnp.nan, rows)
+    rows = jnp.where(overflow, jnp.nan, rows)
     return _record_overflow(system, overflow), rows
 
 
@@ -336,7 +373,7 @@ def get_contacts(state: State, system: System) -> tuple[State, System, ContactDa
 
     This host-side operation returns variable-length arrays. Reuse the returned
     ContactData through the ``contacts`` keyword of other diagnostics while
-    the configuration is unchanged. Pressure and count reductions can instead
+    the configuration is unchanged. The stress and pressure can instead
     traverse directly without collecting contacts.
 
     Raises
@@ -399,7 +436,7 @@ def compute_contact_stress_tensor(
     """
     _validate_state(state)
     if contacts is None:
-        system, rows = _reduce_contacts(state, system, "stress", group_id)
+        system, rows = _reduce_virial(state, system, group_id)
         _check_search(system)
         virial = rows.sum(axis=0)
     else:
@@ -432,79 +469,86 @@ def compute_contact_pressure(
     return state, system, jnp.trace(stress) / state.dim
 
 
-def count_sphere_contacts(
-    state: State, system: System, *, contacts: ContactData | None = None
-) -> tuple[State, System, jax.Array]:
-    """Return force-bearing contact counts per constituent sphere, shape ``(N,)``.
-
-    The direct reduction is JIT-compatible and allocates no contact list.
-    Incomplete searches raise on the host; compiled calls return -1 counts
-    and set the returned system's search-overflow flag.
-    """
-    _validate_state(state)
-    if contacts is None:
-        system, counts = _reduce_contacts(state, system, "count")
-        _check_search(system)
-    else:
-        counts = (
-            jnp.zeros(state.N, dtype=int)
-            .at[contacts.pair_ids[:, 0]]
-            .add(jnp.any(contacts.forces != 0, axis=1).astype(int))
-        )
-    return state, system, counts
+def _level_labels(state: State, level: str) -> np.ndarray:
+    """Node ID of every sphere at ``level``, shape ``(N,)``."""
+    if level not in ("sphere", "clump", "body"):
+        raise ValueError("level must be 'sphere', 'clump', or 'body'.")
+    if level == "sphere":
+        return np.arange(state.N)
+    clump = np.asarray(state.clump_id)
+    if level == "clump" or not state.N or state.bond_id.shape[-1] == 0:
+        return clump
+    body = _body_labels(clump, state.bond_id)
+    lowest = np.full(int(body.max()) + 1, np.iinfo(clump.dtype).max, clump.dtype)
+    np.minimum.at(lowest, body, clump)
+    return np.asarray(lowest[body])
 
 
-def _clump_count(state: State) -> int:
+def _node_slots(state: State, level: str) -> int:
+    """Length of an array indexed by node ID at ``level``."""
+    if level == "sphere":
+        return state.N
     return int(jnp.max(state.clump_id, initial=-1)) + 1
 
 
-def count_vertex_contacts(
-    state: State, system: System, *, contacts: ContactData | None = None
+def _node_offsets(
+    state: State, system: System, labels: np.ndarray, level: str
+) -> jax.Array:
+    """Offset of every sphere from its node's reference point."""
+    if level == "sphere":
+        return jnp.zeros_like(state._pos_p_rot)
+    if level == "clump":
+        return state._pos_p_rot
+    dense = np.unique(labels, return_inverse=True)[1].reshape(-1)
+    return _body_offsets(state, system, jnp.asarray(dense))
+
+
+def _node_pairs(state: State, data: ContactData, level: str) -> np.ndarray:
+    """Node IDs of the force-bearing sphere contacts between different nodes."""
+    labels = _level_labels(state, level)
+    pairs = np.asarray(data.pair_ids)
+    force_bearing = np.any(np.asarray(data.forces) != 0, axis=1)
+    nodes = labels[pairs[force_bearing]].reshape(-1, 2)
+    return np.asarray(nodes[nodes[:, 0] != nodes[:, 1]])
+
+
+def count_sphere_contacts(
+    state: State,
+    system: System,
+    *,
+    level: Level = "sphere",
+    contacts: ContactData | None = None,
 ) -> tuple[State, System, jax.Array]:
-    """Count force-bearing sphere contacts per clump, indexed by clump ID.
+    """Count the force-bearing sphere contacts of every node at ``level``.
 
-    Each reciprocal physical contact increments both participating clumps.
-    Different constituent contacts between the same clumps count separately.
+    Several sphere contacts between the same two nodes count separately, and
+    contacts inside one node are not counted. The result is indexed by node
+    ID: shape ``(N,)`` at the sphere level and ``(max(clump_id) + 1,)``
+    otherwise.
     """
-    state, system, counts = count_sphere_contacts(state, system, contacts=contacts)
-    result = jax.ops.segment_sum(
-        counts, state.clump_id, num_segments=_clump_count(state)
-    )
-    return state, system, result
+    state, system, data = _contacts_or_collect(state, system, contacts)
+    nodes = _node_pairs(state, data, level)
+    counts = np.bincount(nodes[:, 0], minlength=_node_slots(state, level))
+    return state, system, jnp.asarray(counts)
 
 
-def _group_labels(state: State, group_by: str | jax.Array) -> np.ndarray:
-    if isinstance(group_by, str) and group_by == "bond_id":
-        parent = np.arange(state.N)
+def count_contacts(
+    state: State,
+    system: System,
+    *,
+    level: Level = "sphere",
+    contacts: ContactData | None = None,
+) -> tuple[State, System, jax.Array]:
+    """Count the distinct contacting neighbors of every node at ``level``.
 
-        def root(i: int) -> int:
-            while parent[i] != i:
-                parent[i] = parent[parent[i]]
-                i = int(parent[i])
-            return i
-
-        bonds = np.asarray(state.bond_id)
-        for i, row in enumerate(bonds):
-            for j in row:
-                if j >= 0:
-                    if j >= state.N:
-                        raise ValueError(
-                            "Bond adjacency contains an invalid particle index."
-                        )
-                    a, b = root(i), root(int(j))
-                    parent[max(a, b)] = min(a, b)
-        labels = np.array([root(i) for i in range(state.N)], dtype=int)
-        return np.unique(labels, return_inverse=True)[1]
-    labels = np.asarray(
-        getattr(state, group_by) if isinstance(group_by, str) else group_by
-    )
-    if labels.shape != (state.N,) or not np.issubdtype(labels.dtype, np.integer):
-        raise ValueError(
-            "Group labels must be a one-dimensional integer array of length N."
-        )
-    if np.any(labels < 0):
-        raise ValueError("Group labels must be nonnegative.")
-    return labels
+    A neighbor counts once however many sphere contacts join the two nodes,
+    even when their forces cancel. At the sphere level this equals
+    :func:`count_sphere_contacts`. The result is indexed by node ID.
+    """
+    state, system, data = _contacts_or_collect(state, system, contacts)
+    nodes = np.unique(_node_pairs(state, data, level), axis=0)
+    counts = np.bincount(nodes[:, 0], minlength=_node_slots(state, level))
+    return state, system, jnp.asarray(counts)
 
 
 @jax.jit
@@ -521,72 +565,54 @@ def get_group_contacts(
     state: State,
     system: System,
     *,
-    group_by: str | jax.Array = "clump_id",
+    level: Level = "sphere",
     contacts: ContactData | None = None,
 ) -> tuple[State, System, GroupContactData]:
-    """Aggregate contact forces, moments, geometry, and sphere participation.
+    """Return the contact network between the nodes at ``level``.
 
-    ``group_by`` is an integer particle-label array or a state attribute name.
-    ``clump_id`` groups rigid bodies. ``bond_id`` groups connected components
-    of the bond adjacency, treating bonds as undirected. Isolated particles
-    each form a component. Group labels need not be consecutive.
+    Sphere contacts between the same two nodes are summed into one row holding
+    the net force, the moment about the node's reference point, the
+    displacement between reference points, and the resulting friction ratio.
+    Contacts inside one node are left out.
 
-    Group contact existence means at least one constituent force or torque is
-    nonzero. Net-force cancellation does not erase the interaction or
-    its sphere participation counts. Centroids are unwrapped relative to one
-    group member before averaging, then compared with the domain's image rule.
-    Output storage scales with the groups and contacting pairs.
+    A row exists when at least one of its sphere contacts has a nonzero force
+    or torque. Net-force cancellation does not erase the interaction or its
+    sphere participation counts. Output storage scales with the nodes and
+    contacting pairs.
     """
     state, system, data = _contacts_or_collect(state, system, contacts)
-    labels = _group_labels(state, group_by)
+    labels = _level_labels(state, level)
     group_ids, members = np.unique(labels, return_inverse=True)
-    ng = len(group_ids)
+    members = members.reshape(-1)
     pairs = np.asarray(data.pair_ids)
     active = np.any(np.asarray(data.forces) != 0, axis=1) | np.any(
         np.asarray(data.torques) != 0, axis=1
     )
     gi, gj = members[pairs[:, 0]], members[pairs[:, 1]]
-    mask = active & (gi != gj)
-    slots = np.flatnonzero(mask)
-    group_pairs, inverse, counts = np.unique(
-        np.column_stack((gi[mask], gj[mask])),
+    slots = np.flatnonzero(active & (gi != gj))
+    i, j = pairs[slots, 0], pairs[slots, 1]
+    group_pairs, first, inverse, counts = np.unique(
+        np.column_stack((gi[slots], gj[slots])),
         axis=0,
+        return_index=True,
         return_inverse=True,
         return_counts=True,
     )
+    inverse = inverse.reshape(-1)
     k = group_pairs.shape[0]
-    force = jax.ops.segment_sum(
-        data.forces[slots], jnp.asarray(inverse), num_segments=k
-    )
     sphere_counts = np.zeros((k, 2), dtype=int)
-    for side in (0, 1):
-        participation = np.unique(np.column_stack((inverse, pairs[mask, side])), axis=0)
+    for side, spheres in enumerate((i, j)):
+        participation = np.unique(np.column_stack((inverse, spheres)), axis=0)
         sphere_counts[:, side] = np.bincount(participation[:, 0], minlength=k)
 
-    if ng:
-        _, first = np.unique(members, return_index=True)
-        anchors = state.pos_c[first]
-        member_slots = jnp.asarray(members)
-        dr = system.domain.displacement(state.pos_c, anchors[member_slots], system)
-        center = (
-            anchors
-            + jax.ops.segment_sum(dr, member_slots, num_segments=ng)
-            / jnp.asarray(np.bincount(members), dtype=state.pos_c.dtype)[:, None]
-        )
-        displacement = system.domain.displacement(
-            center[group_pairs[:, 0]], center[group_pairs[:, 1]], system
-        )
-        lever = system.domain.displacement(
-            state.pos_c[pairs[slots, 0]], center[gi[slots]], system
-        )
-    else:
-        displacement = jnp.empty((0, state.dim), dtype=state.pos_c.dtype)
-        lever = jnp.empty((0, state.dim), dtype=state.pos_c.dtype)
-    torque = jax.ops.segment_sum(
-        data.torques[slots] + cross(lever, data.forces[slots]),
-        jnp.asarray(inverse),
-        num_segments=k,
-    )
+    offsets = _node_offsets(state, system, labels, level)
+    forces = data.forces[slots]
+    # Contact torques are about the clump COM; move them to the node reference.
+    moments = data.torques[slots] + cross(offsets[i] - state._pos_p_rot[i], forces)
+    segments = jnp.asarray(inverse)
+    force = jax.ops.segment_sum(forces, segments, num_segments=k)
+    torque = jax.ops.segment_sum(moments, segments, num_segments=k)
+    displacement = (data.displacements[slots] - (offsets[i] - offsets[j]))[first]
     result = GroupContactData(
         jnp.asarray(group_ids),
         jnp.asarray(group_ids[group_pairs]),
@@ -598,24 +624,6 @@ def get_group_contacts(
         jnp.asarray(counts),
     )
     return state, system, result
-
-
-def count_clump_contacts(
-    state: State, system: System, *, contacts: ContactData | None = None
-) -> tuple[State, System, jax.Array]:
-    """Count distinct force-bearing neighboring clumps, indexed by clump ID.
-
-    A neighboring clump counts once even when several constituent contacts
-    exist or their forces cancel. This differs from vertex contact counts.
-    """
-    state, system, data = _contacts_or_collect(state, system, contacts)
-    pair_ids = np.asarray(data.pair_ids)
-    labels = np.asarray(state.clump_id)
-    force_bearing = np.any(np.asarray(data.forces) != 0, axis=1)
-    pairs = labels[pair_ids[force_bearing]]
-    pairs = np.unique(pairs[pairs[:, 0] != pairs[:, 1]], axis=0)
-    result = np.bincount(pairs[:, 0], minlength=_clump_count(state))
-    return state, system, jnp.asarray(result)
 
 
 def _prune_rattlers(
@@ -654,40 +662,62 @@ def _prune_rattlers(
     return jnp.asarray(group_ids[~active]), jnp.asarray(group_ids[active])
 
 
-def get_clump_rattler_ids(
+def get_rattler_ids(
     state: State,
     system: System,
     *,
+    level: Level = "sphere",
     zc: int | None = None,
     check_contact_rank: bool = False,
     contact_rank_tol: float | None = None,
     contacts: ContactData | None = None,
 ) -> tuple[State, System, jax.Array, jax.Array]:
-    """Return rattler and non-rattler clump IDs after iterative contact pruning.
+    """Return rattler and non-rattler node IDs at ``level`` by iterative pruning.
 
-    Clumps with fewer than ``zc`` active constituent contacts are removed,
-    followed by clumps disconnected or under-coordinated by those removals.
-    ``zc`` defaults to ``dim + angular_dof + 1``. The optional rank criterion
-    requires contact force/torque rows to span ``dim + angular_dof`` dimensions.
-    Torques include the force law's intrinsic moment and the clump lever arm.
-    ``contact_rank_tol`` is the absolute singular-value threshold for that check.
+    Nodes with fewer than ``zc`` sphere contacts to other surviving nodes are
+    removed, followed by the nodes left under-coordinated by those removals.
+
+    At the sphere level a node has ``dim`` translational degrees of freedom
+    and only force-bearing contacts count. At the clump and body levels a node
+    moves as a rigid object with ``dim + angular_dof`` degrees of freedom, and
+    contacts carrying only a torque count too. ``zc`` defaults to one more
+    than the degrees of freedom.
+
+    ``check_contact_rank`` additionally requires that a node's normalized
+    contact rows span all of its degrees of freedom: forces at the sphere
+    level, forces and moments about the node's reference point otherwise.
+    ``contact_rank_tol`` is the absolute singular-value threshold. The test is
+    local, treating each node's neighbors as fixed, and assumes force balance.
 
     This host-side analysis does not remove particles or alter contact history.
     Use :func:`remove_rattlers <jaxdem.utils.contacts.remove_rattlers>` to construct a reduced state afterward.
     """
     state, system, data = _contacts_or_collect(state, system, contacts)
-    group_ids, groups = np.unique(np.asarray(state.clump_id), return_inverse=True)
+    labels = _level_labels(state, level)
+    group_ids, members = np.unique(labels, return_inverse=True)
+    members = members.reshape(-1)
     pairs = np.asarray(data.pair_ids)
-    force, torque = np.asarray(data.forces), np.asarray(data.torques)
+    force = np.asarray(data.forces)
     scale = np.linalg.norm(force, axis=1)
-    scale = np.where(scale > 0, scale, np.linalg.norm(torque, axis=1))
-    rows = (
-        np.concatenate((force, torque), axis=1) / np.where(scale > 0, scale, 1)[:, None]
-    )
-    dof = state.dim + state.ang_vel.shape[-1]
+    if level == "sphere":
+        dof = state.dim
+        rows = force
+        active = scale > 0
+    else:
+        dof = state.dim + state.ang_vel.shape[-1]
+        offsets = _node_offsets(state, system, labels, level)
+        i = pairs[:, 0]
+        torque = np.asarray(
+            data.torques + cross(offsets[i] - state._pos_p_rot[i], data.forces)
+        )
+        scale = np.where(scale > 0, scale, np.linalg.norm(torque, axis=1))
+        rows = np.concatenate((force, torque), axis=1)
+        active = members[pairs[:, 0]] != members[pairs[:, 1]]
+    rows = rows / np.where(scale > 0, scale, 1)[:, None]
+    pairs, rows = pairs[active], rows[active]
     rattlers, non_rattlers = _prune_rattlers(
-        groups[pairs[:, 0]],
-        groups[pairs[:, 1]],
+        members[pairs[:, 0]],
+        members[pairs[:, 1]],
         group_ids,
         rows,
         dof + 1 if zc is None else zc,
@@ -698,46 +728,18 @@ def get_clump_rattler_ids(
     return state, system, rattlers, non_rattlers
 
 
-def get_sphere_rattler_ids(
+def remove_rattlers(
     state: State,
     system: System,
+    rattler_ids: jax.Array,
     *,
-    zc: int | None = None,
-    check_contact_rank: bool = False,
-    contact_rank_tol: float | None = None,
-    contacts: ContactData | None = None,
-) -> tuple[State, System, jax.Array, jax.Array]:
-    """Return rattler and non-rattler sphere indices after iterative pruning.
-
-    ``zc`` defaults to ``dim + 1`` force-bearing contacts. The optional rank
-    check requires the normalized force rows to span ``dim`` dimensions;
-    ``contact_rank_tol`` specifies its absolute singular-value threshold.
-    This is a translational sphere criterion. Clump force/torque analysis is
-    provided by :func:`get_clump_rattler_ids <jaxdem.utils.contacts.get_clump_rattler_ids>`.
-    """
-    state, system, data = _contacts_or_collect(state, system, contacts)
-    force = np.asarray(data.forces)
-    scale = np.linalg.norm(force, axis=1)
-    active = scale > 0
-    pairs = np.asarray(data.pair_ids)[active]
-    rows = force[active] / scale[active, None]
-    rattlers, non_rattlers = _prune_rattlers(
-        pairs[:, 0],
-        pairs[:, 1],
-        np.arange(state.N),
-        rows,
-        state.dim + 1 if zc is None else zc,
-        state.dim,
-        check_contact_rank,
-        contact_rank_tol,
-    )
-    return state, system, rattlers, non_rattlers
-
-
-def remove_rattlers(
-    state: State, system: System, rattler_clump_ids: jax.Array
+    level: Level = "sphere",
 ) -> tuple[State, System]:
-    """Remove all spheres belonging to rattler clumps and rebuild a matching system.
+    """Remove the rattler nodes at ``level`` and rebuild a matching system.
+
+    ``rattler_ids`` are node IDs as returned by :func:`get_rattler_ids` for
+    the same ``level``. Rigid bodies are never split: at the sphere level the
+    whole clump holding a listed sphere is removed.
 
     The function drops the rattler spheres from the state and re-indexes
     its ``clump_id``, ``bond_id``, and contact facet connectivity arrays.
@@ -770,8 +772,10 @@ def remove_rattlers(
     system : System
         Current system. The rebuilt system carries over all fields except
         the state-size-dependent ones listed above.
-    rattler_clump_ids : jax.Array
-        1-D array of clump IDs to remove.
+    rattler_ids : jax.Array
+        1-D array of node IDs to remove.
+    level : {"sphere", "clump", "body"}
+        Level of ``rattler_ids``.
 
     Returns
     -------
@@ -784,11 +788,11 @@ def remove_rattlers(
     -----
     **DP / bonded force models.** When ``system.bonded_force_model`` is a
     :class:`DeformableParticleModel <jaxdem.bonded_forces.deformable_particle.DeformableParticleModel>`, its topology arrays (``elements``,
-    ``edges``, ``element_adjacency``, …) reference vertices by
+    ``edges``, ``element_adjacency``, …) reference nodes by
     particle array. :func:`remove_rattlers <jaxdem.utils.contacts.remove_rattlers>` re-indexes ``bond_id`` in
     the state but does **not** remap the bonded-model topology, because
     the correct behavior is ambiguous (an element that partially
-    straddles removed vertices could be dropped, re-triangulated, or
+    straddles removed nodes could be dropped, re-triangulated, or
     flagged). The function emits a warning when a bonded model is
     present. Users with DP systems should handle the topology remap
     manually.
@@ -803,7 +807,11 @@ def remove_rattlers(
     from ..forces.force_manager import ForceManager
 
     # 1. State update.
-    keep = ~jnp.isin(state.clump_id, rattler_clump_ids)
+    ids = np.asarray(rattler_ids).reshape(-1).astype(int)
+    labels = _level_labels(state, "clump" if level == "sphere" else level)
+    if level == "sphere":
+        ids = labels[ids]
+    keep = jnp.asarray(~np.isin(labels, ids))
     idx = jnp.where(keep)[0]
     new_state = jax.tree.map(lambda x: x[idx], state)
     N_new = idx.shape[0]
@@ -870,7 +878,7 @@ def remove_rattlers(
     if system.bonded_force_model is not None:
         warnings.warn(
             "remove_rattlers does not remap bonded_force_model topology. "
-            "If removed vertices are referenced by the bonded model's "
+            "If removed nodes are referenced by the bonded model's "
             "elements / edges / adjacencies, the returned system will be "
             "inconsistent; remap the topology manually.",
             stacklevel=2,
@@ -904,12 +912,10 @@ __all__ = [
     "GroupContactData",
     "compute_contact_pressure",
     "compute_contact_stress_tensor",
-    "count_clump_contacts",
+    "count_contacts",
     "count_sphere_contacts",
-    "count_vertex_contacts",
-    "get_clump_rattler_ids",
     "get_contacts",
     "get_group_contacts",
-    "get_sphere_rattler_ids",
+    "get_rattler_ids",
     "remove_rattlers",
 ]

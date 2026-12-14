@@ -26,7 +26,7 @@ import jaxdem as jdem
 from jaxdem.utils import (
     count_sphere_contacts,
     get_contacts,
-    get_sphere_rattler_ids,
+    get_rattler_ids,
     remove_rattlers,
 )
 from jaxdem.utils.dynamical_matrix import non_bonded_hessian, zero_mode_mask
@@ -91,13 +91,13 @@ print(
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Capture one contact snapshot with :func:`~jaxdem.utils.contacts.get_contacts`
 # and reuse it across :func:`~jaxdem.utils.contacts.count_sphere_contacts` and
-# :func:`~jaxdem.utils.contacts.get_sphere_rattler_ids`. In 2D, the default
+# :func:`~jaxdem.utils.contacts.get_rattler_ids`. In 2D, the default
 # recursive rattler screen removes disks with fewer than ``dim + 1 = 3``
 # force-bearing contacts:
 
 state, system, contacts = get_contacts(state, system)
 state, system, counts = count_sphere_contacts(state, system, contacts=contacts)
-state, system, rattler_ids, non_rattler_ids = get_sphere_rattler_ids(
+state, system, rattler_ids, non_rattler_ids = get_rattler_ids(
     state, system, contacts=contacts
 )
 print("Contacts per disk:", np.asarray(counts))
@@ -114,10 +114,10 @@ print("Rattler disk indices:", np.asarray(rattler_ids))
 # form the mass-weighted dynamical matrix :math:`D = M^{-1/2} H M^{-1/2}` so
 # eigenvalues give squared vibrational frequencies :math:`\omega^2`.
 #
-# Note the ID space difference when pruning: ``get_sphere_rattler_ids`` returns
-# particle row indices, whereas :func:`~jaxdem.utils.contacts.remove_rattlers`
-# takes **clump IDs** (``state.clump_id[rattler_ids]``) and returns a new
-# initialized ``(state_nr, system_nr)`` pair:
+# ``get_rattler_ids`` and :func:`~jaxdem.utils.contacts.remove_rattlers` share
+# the same ``level``, which defaults to ``"sphere"``, so the sphere indices
+# pass straight through. The result is a new initialized
+# ``(state_nr, system_nr)`` pair:
 
 
 def hessian_spectrum(st: jdem.State, sys: jdem.System):
@@ -131,8 +131,7 @@ def hessian_spectrum(st: jdem.State, sys: jdem.System):
 
 
 state, system, evals, evecs, zero_mask = hessian_spectrum(state, system)
-rattler_clump_ids = state.clump_id[rattler_ids]
-state_nr, system_nr = remove_rattlers(state, system, rattler_clump_ids)
+state_nr, system_nr = remove_rattlers(state, system, rattler_ids)
 state_nr, system_nr, evals_nr, evecs_nr, zero_mask_nr = hessian_spectrum(
     state_nr, system_nr
 )
@@ -148,7 +147,9 @@ print(
 
 # Inspect the lowest non-trivial vibrational mode vector (shape (N_nr, dim)):
 lowest_mode = evecs_nr[:, int(zero_mask_nr.sum())].reshape(state_nr.N, dim)
-print("Max component of lowest vibrational eigenmode:", float(np.max(np.abs(lowest_mode))))
+print(
+    "Max component of lowest vibrational eigenmode:", float(np.max(np.abs(lowest_mode)))
+)
 
 # %%
 # Compare Spectra Before and After Pruning
