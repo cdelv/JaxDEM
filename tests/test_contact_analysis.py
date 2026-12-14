@@ -444,3 +444,107 @@ def test_contact_pressure_uses_explicit_volume():
     _, _, default = contact.compute_contact_pressure(state, system)
     _, _, pressure = contact.compute_contact_pressure(state, system, volume=2.0)
     np.testing.assert_allclose(pressure * 2.0, default * 8.0**state.dim)
+
+
+@pytest.mark.parametrize("backend", ("naive", "neighbor-cell"))
+@pytest.mark.parametrize("dim", [2, 3])
+def test_rigid_body_pressure_matches_energy_derivative(backend, dim):
+    """Clump stress uses COM lever arms, so pressure equals ``-dU/dV``."""
+    from jaxdem.utils import compute_packing_fraction, scale_to_packing_fraction
+
+    rng = np.random.default_rng(dim)
+    n_clumps, per_clump, box = 12, 3, 4.0
+    centers = rng.uniform(0, box, (n_clumps, dim))
+    offsets = rng.normal(scale=0.25, size=(n_clumps, per_clump, dim))
+    state = jd.State.create(
+        pos=jnp.asarray(np.repeat(centers, per_clump, axis=0)),
+        pos_p=jnp.asarray(offsets.reshape(-1, dim)),
+        rad=jnp.full(n_clumps * per_clump, 0.45),
+        clump_id=jnp.repeat(jnp.arange(n_clumps), per_clump),
+    )
+    system = make_system(state, backend)
+    state, system = system.collider.compute_force(state, system)
+    assert np.any(np.asarray(state._pos_p_rot) != 0)
+
+    volume = float(jnp.prod(system.domain.box_size))
+    phi = float(compute_packing_fraction(state, system))
+
+    def energy(factor):
+        scaled, scaled_system = scale_to_packing_fraction(state, system, phi / factor)
+        return float(jnp.sum(jd.utils.compute_potential_energy(scaled, scaled_system)))
+
+    eps = 1e-5
+    expected = -(energy(1 + eps) - energy(1 - eps)) / (2 * eps * volume)
+    assert expected > 0
+    _, _, pressure = jax.jit(contact.compute_contact_pressure)(state, system)
+    _, _, data = contact.get_contacts(state, system)
+    _, _, reused = contact.compute_contact_pressure(state, system, contacts=data)
+    np.testing.assert_allclose(pressure, expected, rtol=1e-6)
+    np.testing.assert_allclose(reused, expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize("backend", ("naive", "CellList", "neighbor-cell"))
+def test_bonded_body_pressure_matches_energy_derivative(backend):
+    """Bonded bodies use member-mean lever arms, so pressure equals ``-dU/dV``."""
+    from jaxdem.utils import compute_packing_fraction, scale_to_packing_fraction
+
+    rng = np.random.default_rng(5)
+    n_bodies, nv, box = 7, 6, 5.0
+    angle = 2 * np.pi * np.arange(nv) / nv
+    ring = 0.5 * np.stack((np.cos(angle), np.sin(angle)), axis=-1)
+    centers = rng.uniform(0, box, (n_bodies, 2))
+    pos = centers[:, None] + ring * rng.uniform(0.85, 1.15, (n_bodies, nv, 1))
+    pos = pos.reshape(-1, 2)
+    node = np.arange(n_bodies * nv).reshape(n_bodies, nv)
+    following = np.roll(node, -1, axis=1)
+    bond_id = np.stack((np.roll(node, 1, axis=1), following), axis=-1).reshape(-1, 2)
+    elements = np.stack((node, following), axis=-1).reshape(-1, 2)
+    state = jd.State.create(
+        pos=jnp.asarray(pos), rad=jnp.full(len(pos), 0.3), bond_id=jnp.asarray(bond_id)
+    )
+    rest = (centers[:, None] + ring).reshape(-1, 2)
+    model = jd.BondedForceModel.create(
+        "deformableparticlemodel",
+        vertices=rest,
+        elements=elements,
+        elements_id=np.repeat(np.arange(n_bodies), nv),
+        ec=np.full(n_bodies, 2.0),
+        em=np.full(n_bodies * nv, 1.5),
+        gamma=np.full(n_bodies * nv, 0.1),
+    )
+    options = {}
+    if backend == "neighbor-cell":
+        options = {"max_neighbors": 24, "cutoff": 0.6, "skin": 0.05}
+    system = jd.System.create(
+        state=state,
+        collider_type="NeighborList" if options else backend,
+        collider_kw=options,
+        domain_type="periodic",
+        domain_kw={"box_size": jnp.full(2, box)},
+        bonded_force_model=model,
+        dt=0.01,
+    )
+    state, system = system.collider.compute_force(state, system)
+    labels = jnp.repeat(jnp.arange(n_bodies), nv)
+    volume = box**2
+    phi = float(compute_packing_fraction(state, system))
+
+    def energy(factor):
+        scaled, scaled_system = scale_to_packing_fraction(state, system, phi / factor)
+        return float(jnp.sum(jd.utils.compute_potential_energy(scaled, scaled_system)))
+
+    eps = 1e-5
+    expected = -(energy(1 + eps) - energy(1 - eps)) / (2 * eps * volume)
+    assert abs(expected) > 1e-4
+    _, _, pressure = jax.jit(contact.compute_contact_pressure)(state, system)
+    _, _, labelled = jax.jit(contact.compute_contact_pressure)(
+        state, system, group_id=labels
+    )
+    _, _, data = contact.get_contacts(state, system)
+    _, _, reused = contact.compute_contact_pressure(state, system, contacts=data)
+    for value in (pressure, labelled, reused):
+        np.testing.assert_allclose(value, expected, rtol=1e-6)
+    # Lever arms between spheres give a different, incorrect value.
+    i, j = np.asarray(data.pair_ids).T
+    sphere_virial = np.sum((np.asarray(data.displacements) * data.forces)[i < j])
+    assert abs(sphere_virial / (2 * volume) - expected) > 1e-3 * abs(expected)

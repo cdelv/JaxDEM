@@ -29,6 +29,7 @@ from ._pair_candidates import (
     _validate_state,
 )
 from .linalg import cross, dot, norm
+from .packing_utils import _host_body_grouping
 
 if TYPE_CHECKING:
     from ..state import State
@@ -129,6 +130,49 @@ def _pair_values(
     return force, torque, jnp.where(valid[:, None], displacement, 0.0)
 
 
+def _body_offsets(
+    state: State, system: System, group_id: jax.Array | None
+) -> jax.Array:
+    """Offset of every sphere from the reference point of its body.
+
+    A free sphere is its own body. A rigid clump is referenced by its COM.
+    Spheres joined by bonds form one body referenced by the mean ``pos_c`` of
+    its members, the point that a box rescaling translates. ``group_id``
+    supplies the body labels; without it they are derived from the bond graph
+    by a host callback, which is skipped when the state has no bond slots.
+    """
+    if group_id is None:
+        if not state.N or state.bond_id.shape[-1] == 0:
+            return state._pos_p_rot
+        group_id = jax.pure_callback(
+            _host_body_grouping,
+            jax.ShapeDtypeStruct((state.N,), jnp.int32),  # type: ignore[no-untyped-call]
+            state.clump_id,
+            state.bond_id,
+            vmap_method="sequential",
+        )
+    first = jax.ops.segment_min(jnp.arange(state.N), group_id, num_segments=state.N)
+    from_anchor = system.domain.displacement(
+        state.pos_c, state.pos_c[first[group_id]], system
+    )
+    count = jnp.bincount(group_id, length=state.N)
+    mean = (
+        jax.ops.segment_sum(from_anchor, group_id, num_segments=state.N)
+        / (jnp.maximum(count, 1)[:, None])
+    )
+    return state._pos_p_rot + from_anchor - mean[group_id]
+
+
+def _body_displacements(
+    offsets: jax.Array, i: jax.Array, j: jax.Array, displacement: jax.Array
+) -> jax.Array:
+    """Convert sphere displacements to displacements between body references."""
+    n = offsets.shape[0]
+    i = jnp.clip(jnp.broadcast_to(i, j.shape), 0, n - 1)
+    j = jnp.clip(j, 0, n - 1)
+    return displacement - (offsets[i] - offsets[j])
+
+
 def _summary_values(
     state: State,
     system: System,
@@ -137,10 +181,13 @@ def _summary_values(
     history: jax.Array,
     valid: jax.Array,
     quantity: str,
+    offsets: jax.Array | None = None,
 ) -> jax.Array:
     force, _, displacement = _pair_values(state, system, i, j, history, valid)
     if quantity == "count":
         return (jnp.any(force != 0, axis=-1) & valid).astype(int)
+    assert offsets is not None
+    displacement = _body_displacements(offsets, i, j, displacement)
     virial = displacement[:, :, None] * force[:, None, :]
     return jnp.where((valid & (i < j))[:, None, None], virial, 0.0)
 
@@ -155,14 +202,17 @@ def _cell_summary(
     *,
     system: System,
     quantity: str,
+    offsets: jax.Array | None,
 ) -> jax.Array:
     history = system.force_model.init_history(j.shape, state.dim)
-    return acc + _summary_values(state, system, i, j, history, valid > 0, quantity)
+    return acc + _summary_values(
+        state, system, i, j, history, valid > 0, quantity, offsets
+    )
 
 
 @partial(jax.jit, static_argnames=("quantity",))
 def _reduce_contacts(
-    state: State, system: System, quantity: str
+    state: State, system: System, quantity: str, group_id: jax.Array | None = None
 ) -> tuple[System, jax.Array]:
     """Reduce the collider's native traversal without collecting a pair array."""
     from ..colliders import (
@@ -178,6 +228,7 @@ def _reduce_contacts(
 
     system = _prepare_system(state, system)
     collider = system.collider
+    offsets = None if quantity == "count" else _body_offsets(state, system, group_id)
     initial = (
         jnp.asarray(0, dtype=int)
         if quantity == "count"
@@ -190,7 +241,9 @@ def _reduce_contacts(
         sources = pair_sources(collider)
         i = jnp.minimum(sources, state.N - 1)
         j, valid = _valid_pairs(collider.neighbor_list)
-        values = _summary_values(state, system, i, j, collider.history, valid, quantity)
+        values = _summary_values(
+            state, system, i, j, collider.history, valid, quantity, offsets
+        )
         rows = jax.ops.segment_sum(values, sources, num_segments=state.N + 1)[: state.N]
         overflow = collider.overflow
     elif isinstance(collider, (DynamicCellList, DynamicMultiCellList)):
@@ -207,7 +260,7 @@ def _reduce_contacts(
             system,
             cell_size,
             collider.neighbor_mask,
-            partial(_cell_summary, system=system, quantity=quantity),
+            partial(_cell_summary, system=system, quantity=quantity, offsets=offsets),
             initial,
         )
     elif isinstance(collider, NaiveSimulator):
@@ -226,7 +279,7 @@ def _reduce_contacts(
                 system.interact_same_bond_id,
             ).astype(bool)
             return _summary_values(
-                state, system, i, neighbors, row_history, valid, quantity
+                state, system, i, neighbors, row_history, valid, quantity, offsets
             ).sum(axis=0)
 
         rows = jax.lax.map(row, (neighbors, history), batch_size=min(state.N, 32))
@@ -320,13 +373,23 @@ def compute_contact_stress_tensor(
     *,
     volume: float | jax.Array | None = None,
     contacts: ContactData | None = None,
+    group_id: jax.Array | None = None,
 ) -> tuple[State, System, jax.Array]:
-    r"""Return the sphere-contact virial stress ``sum(i < j, rij outer Fij) / V``.
+    r"""Return the contact virial stress ``sum(i < j, Rij outer Fij) / V``.
 
-    ``rij`` points from sphere ``j`` to ``i`` using the domain's image rule;
-    ``Fij`` acts on ``i``. Compression has positive diagonal stress. Clump
-    contributions use the constituent sphere displacements. Volume defaults
-    to the product of the current domain's box lengths.
+    ``Fij`` is the contact force on sphere ``i`` from sphere ``j`` and ``Rij``
+    points from the body holding ``j`` to the body holding ``i`` using the
+    domain's image rule. A body is a free sphere, a rigid clump referenced by
+    its COM, or a set of bonded spheres referenced by the mean ``pos_c`` of its
+    members. Bodies keep their shape when the box is rescaled, so the pressure
+    equals ``-dU/dV`` for that rescaling, and contacts inside one body do not
+    contribute. For bonded bodies in force balance this is the total stress,
+    bonded forces included. Compression has positive diagonal stress. Volume
+    defaults to the product of the current domain's box lengths.
+
+    ``group_id`` optionally supplies integer body labels of shape ``(N,)`` in
+    ``[0, N)``, as for :func:`scale_to_packing_fraction <jaxdem.utils.packing_utils.scale_to_packing_fraction>`. Without it, states with
+    bonds derive the labels from the bond graph through a host callback.
 
     This reduction is JIT-compatible and does not collect a contact list.
     An optional ContactData snapshot avoids reevaluating the force law.
@@ -336,12 +399,14 @@ def compute_contact_stress_tensor(
     """
     _validate_state(state)
     if contacts is None:
-        system, rows = _reduce_contacts(state, system, "stress")
+        system, rows = _reduce_contacts(state, system, "stress", group_id)
         _check_search(system)
         virial = rows.sum(axis=0)
     else:
         i, j = contacts.pair_ids.T
-        virial = jnp.einsum("ni,nj->nij", contacts.displacements, contacts.forces)
+        offsets = _body_offsets(state, system, group_id)
+        displacements = _body_displacements(offsets, i, j, contacts.displacements)
+        virial = jnp.einsum("ni,nj->nij", displacements, contacts.forces)
         virial = jnp.where((i < j)[:, None, None], virial, 0.0).sum(axis=0)
     if volume is None:
         volume = jnp.prod(system.domain.box_size)
@@ -354,6 +419,7 @@ def compute_contact_pressure(
     *,
     volume: float | jax.Array | None = None,
     contacts: ContactData | None = None,
+    group_id: jax.Array | None = None,
 ) -> tuple[State, System, jax.Array]:
     """Return contact pressure, ``trace(stress) / dim``, positive in compression.
 
@@ -361,7 +427,7 @@ def compute_contact_pressure(
     :func:`compute_contact_stress_tensor <jaxdem.utils.contacts.compute_contact_stress_tensor>` for normalization and overflow rules.
     """
     state, system, stress = compute_contact_stress_tensor(
-        state, system, volume=volume, contacts=contacts
+        state, system, volume=volume, contacts=contacts, group_id=group_id
     )
     return state, system, jnp.trace(stress) / state.dim
 
