@@ -22,7 +22,6 @@ Construction & packing pipelines
 .. toctree::
    :maxdepth: 1
 
-   ../auto_examples/particle_construction
    ../auto_examples/clump_construction_pipeline
    ../auto_examples/dp_construction_pipeline
    ../auto_examples/minimize_and_jam_spheres

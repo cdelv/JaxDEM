@@ -138,17 +138,3 @@ def test_deformable_builder_assigns_heterogeneous_coefficients_to_whole_bodies()
     np.testing.assert_allclose(
         model.compute_potential_energy(current, state, system), expected, rtol=2e-6
     )
-
-
-@pytest.mark.parametrize("dim", [2, 3])
-def test_single_sphere_builder_preserves_geometry_and_target_fraction(dim):
-    from jaxdem.utils.particle_creation import build_sphere_system
-
-    state, system = build_sphere_system(
-        [0.5], phi=0.1, dim=dim, seed=0, max_n_min_steps_per_outer=0
-    )
-    volume = np.pi / 4 if dim == 2 else np.pi / 6
-    assert state.pos.shape == (1, dim)
-    np.testing.assert_allclose(np.prod(system.domain.box_size), volume / 0.1, rtol=2e-6)
-    np.testing.assert_array_equal(state.force, np.zeros((1, dim)))
-    np.testing.assert_allclose(jdem.utils.compute_packing_fraction(state, system), 0.1)

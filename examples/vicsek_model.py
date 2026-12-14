@@ -150,7 +150,7 @@ class VicsekExtrinsic(jdem.LinearIntegrator):
 # %%
 # 2) Build 16 Rigid Dumbbells on a Periodic Grid
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-# See :doc:`particle_construction` for general high-level packing builders.
+# See :doc:`clump_construction_pipeline` for building packings of other particle types.
 # Because Vicsek integrators prescribe velocities directly (ignoring mass and
 # inertia), we skip ``compute_clump_properties`` and disable rigid rotation:
 

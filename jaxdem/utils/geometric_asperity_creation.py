@@ -6,8 +6,7 @@
     This module is a legacy duplicate of :mod:`jaxdem.utils.particle_creation`
     with an older, incompatible body-type vocabulary (``"solid"`` here roughly
     corresponds to ``"phantom"`` there). Prefer
-    :func:`jaxdem.utils.particle_creation.create_ga_state` /
-    :func:`jaxdem.utils.particle_creation.build_ga_system` for new code.
+    :func:`jaxdem.utils.particle_creation.create_ga_state` for new code.
 """
 
 from __future__ import annotations
@@ -51,7 +50,7 @@ from .particle_creation import (  # noqa: F401  (re-exported legacy names)
 
 warnings.warn(
     "jaxdem.utils.geometric_asperity_creation is deprecated; use "
-    "jaxdem.utils.particle_creation (create_ga_state / build_ga_system) instead.",
+    "jaxdem.utils.particle_creation (create_ga_state) instead.",
     DeprecationWarning,
     stacklevel=2,
 )

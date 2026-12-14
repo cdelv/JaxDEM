@@ -41,7 +41,7 @@ from jaxdem.utils import (
 )
 from jaxdem.utils.dynamical_matrix import clump_non_bonded_hessian, zero_mode_mask
 from jaxdem.utils.jamming import jam_bisection
-from jaxdem.utils.particle_creation import build_ga_system
+from jaxdem.utils.particle_creation import create_ga_state, distribute_bodies
 
 # %%
 # 1) Build and Jam a Bidisperse 2D Clump Packing
@@ -50,27 +50,42 @@ from jaxdem.utils.particle_creation import build_ga_system
 # core sets mass/inertia/volume without entering contacts):
 
 dim = 2
-state, system = build_ga_system(
-    particle_radii=[0.5] * 4 + [0.7] * 4,
-    vertex_counts=[3] * 4 + [4] * 4,
-    asperity_radius=0.3,
-    phi=0.50,
-    dim=dim,
-    particle_type="clump",
-    core_type="phantom",
-    domain_type="periodic",
-    randomize_orientation=True,
-    n_property_samples=256,
-    mesh_type="fibonacci",
-    compression_step=0.05,
-    compression_force_tol=1e-6,
-    max_n_min_steps_per_outer=3_000,
-    fire_dt=0.05,
+small, large = (
+    create_ga_state(
+        N=4,
+        nv=nv,
+        dim=dim,
+        particle_radius=radius,
+        asperity_radius=0.3,
+        particle_type="clump",
+        core_type="phantom",
+        n_samples=256,
+        mesh_type="fibonacci",
+        seed=seed,
+    )
+    for seed, (nv, radius) in enumerate(((3, 0.5), (4, 0.7)))
+)
+state = jdem.State.merge(small, [large])
+
+# Place the bounding disks without overlap, then let the jamming search
+# compress from this dilute start.
+state, box_size = distribute_bodies(
+    state, phi=0.3, domain_type="periodic", seed=0, randomize_orientation=True
+)
+mat_table = jdem.MaterialTable.from_materials(
+    [jdem.Material.create("elastic", young=1.0, poisson=0.5, density=1.0)],
+    matcher=jdem.MaterialMatchmaker.create("harmonic"),
+)
+system = jdem.System.create(
+    state=state,
     dt=0.05,
     minimizer=jdem.fire,
     minimizer_kw={"dt": 0.05},
+    domain_type="periodic",
+    domain_kw={"box_size": box_size},
+    force_model_type="spring",
     collider_type="naive",
-    seed=0,
+    mat_table=mat_table,
 )
 
 result = jam_bisection(

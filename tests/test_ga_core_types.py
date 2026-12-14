@@ -58,24 +58,21 @@ def test_solid_core_adds_geometry_and_phantom_keeps_its_mass_properties():
     assert solid.volume[0] > surface.volume[0]
 
 
-def test_system_builder_preserves_hollow_core_composition():
-    # Four radius-0.1 disks have 4% of their unit bounding disk's area.
-    # Start at the desired true packing fraction so this checks composition
-    # through placement and system construction without a compression loop.
+def test_placement_preserves_hollow_core_composition():
+    # Four radius-0.1 disks have 4% of their unit bounding disk's area, so
+    # bounding disks placed at 1% give this true packing fraction.
     target_phi = 0.01 * 4 * 0.1**2
-    state, system = particle_creation.build_ga_system(
-        particle_radii=[1.0, 1.0],
-        vertex_counts=[4, 4],
-        asperity_radius=0.1,
-        phi=target_phi,
-        initial_phi_bb=0.01,
+    state = particle_creation.create_ga_state(
+        N=2,
+        nv=4,
         dim=2,
-        n_property_samples=64,
+        particle_radius=1.0,
+        asperity_radius=0.1,
+        n_samples=64,
         mesh_type="fibonacci",
-        collider_type="naive",
-        max_n_min_steps_per_outer=32,
         seed=0,
     )
+    state, box_size = particle_creation.distribute_bodies(state, phi=0.01, seed=0)
 
     assert state.N == 8
     np.testing.assert_array_equal(
@@ -85,5 +82,5 @@ def test_system_builder_preserves_hollow_core_composition():
     np.testing.assert_allclose(np.linalg.norm(state.pos_p, axis=-1), 0.9, rtol=2e-6)
     np.testing.assert_allclose(state.volume, 4 * np.pi * 0.1**2, rtol=2e-6)
     np.testing.assert_allclose(
-        2 * state.volume[0] / np.prod(system.domain.box_size), target_phi, rtol=2e-6
+        2 * state.volume[0] / np.prod(box_size), target_phi, rtol=2e-6
     )

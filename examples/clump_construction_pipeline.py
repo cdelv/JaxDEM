@@ -15,9 +15,6 @@ stage using ``jaxdem.utils.particle_creation`` and
 3. :func:`~jaxdem.utils.packing_utils.quasistatic_compress_to_packing_fraction`
    — compress incrementally to the target true-body packing fraction ``target_phi``.
 4. Swap integrators with :func:`dataclasses.replace` and run Verlet dynamics.
-
-For a one-call wrapper that bundles all stages, see
-:doc:`particle_construction`.
 """
 
 import dataclasses
