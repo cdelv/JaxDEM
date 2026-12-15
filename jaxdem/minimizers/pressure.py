@@ -77,9 +77,8 @@ def minimize_at_pressure(
     from ..colliders import advance_history
     from ..utils.contacts import (
         _body_labels,
-        _body_offsets,
-        _forces_and_virial,
-        _reduce_virial,
+        _pair_forces_and_virial,
+        _to_body_virial,
     )
 
     if system.minimizer is None:
@@ -182,12 +181,19 @@ def minimize_at_pressure(
         forces. ``keep_forces`` leaves the forces already on ``trial`` in place
         and returns only the pressure.
         """
-        pair_state, evaluated, virial = _forces_and_virial(
+        pair_state, evaluated, virial = _pair_forces_and_virial(
             trial,
             trial_system,
-            _body_offsets(trial, trial_system, group_id),
             trace_only=True,
+            advance_history=False,
+            quasistatic=True,
         )
+        # Offsets from the reference points that ``to_trial`` moves with the box.
+        offsets = trial._pos_p_rot
+        if group_id is not None:
+            total = jax.ops.segment_sum(trial.pos_c, group_id, num_segments=state.N)
+            offsets = offsets + trial.pos_c - (total / group_count[:, None])[group_id]
+        virial = _to_body_virial(virial, offsets, pair_state.force)
         pressure = virial / (dim * jnp.prod(evaluated.domain.box_size))
         if keep_forces:
             return trial, trial_system, pressure
@@ -365,15 +371,6 @@ def minimize_at_pressure(
     value, grads, state, system, pressure = eval_step(
         state, system, params, advance=False
     )
-    if mechanical:
-        # The pressure is accumulated inside the collider's force pass as extra
-        # channels of a substitute force law. Check it once against the direct
-        # pair reduction, so a collider path that drops them cannot go unnoticed.
-        system, rows = _reduce_virial(state, system, group_id)
-        reference = jnp.trace(rows.sum(axis=0)) / (dim * jnp.prod(box0))
-        tiny = jnp.asarray(1e-30, dtype=dtype)
-        agrees = jnp.abs(pressure - reference) <= 1e-3 * jnp.abs(reference) + tiny
-        pressure = jnp.where(agrees, pressure, jnp.nan)
     carry = (state, system, 0, value, params, opt_state, grads, pressure)
 
     def condition(c: tuple[Any, ...]) -> jax.Array:

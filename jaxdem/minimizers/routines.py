@@ -582,7 +582,7 @@ def minimize(
     to be within ``pressure_tol`` of the target. The returned system holds the
     final box, and the reported energy is the potential energy, not the
     enthalpy. The pressure is accumulated in the same collider pass as the
-    forces. Fixed-volume relaxation takes none of this code.
+    forces.
     """
     if target_pressure is not None:
         from .pressure import minimize_at_pressure

@@ -1977,9 +1977,9 @@ class _CacheCheck:
         motion the scale does not carry, so its old separation is at most
         ``(r + 2 max|u| + drift) / min(scale)``. A pair now within its reach
         ``c`` was therefore listed (old separation ``<= c + skin``) while
-        ``2 max|u| + drift + (1 - min(scale)) * (c + skin) <= skin``. This
-        replaces the plain travel test in ``rebuild``, which charges the
-        carried motion itself.
+        ``2 max|u| + drift + (1 - min(scale)) * (c + skin) <= skin``. The
+        plain travel test in ``rebuild`` charges the carried motion itself and
+        applies only while the geometry is unchanged.
         """
         dim = self.pos.shape[-1]
         other = (

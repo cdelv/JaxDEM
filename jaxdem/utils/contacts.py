@@ -31,12 +31,11 @@ import dataclasses
 import math
 import warnings
 from dataclasses import replace
-from functools import cache, partial
+from functools import cache
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import numpy as np
 
-from ..colliders import valid_interaction_mask
 from ._pair_candidates import (
     _check_search,
     _collect_pair_candidates,
@@ -220,129 +219,19 @@ def _body_displacements(
     return displacement - (offsets[i] - offsets[j])
 
 
-def _virial_values(
-    state: State,
-    system: System,
-    i: jax.Array,
-    j: jax.Array,
-    history: jax.Array,
-    valid: jax.Array,
-    offsets: jax.Array,
-) -> jax.Array:
-    force, _, displacement = _pair_values(state, system, i, j, history, valid)
-    displacement = _body_displacements(offsets, i, j, displacement)
-    virial = displacement[:, :, None] * force[:, None, :]
-    return jnp.where((valid & (i < j))[:, None, None], virial, 0.0)
-
-
-def _cell_virial(
-    acc: jax.Array,
-    i: jax.Array,
-    j: jax.Array,
-    pos: jax.Array,
-    state: State,
-    valid: jax.Array,
-    *,
-    system: System,
-    offsets: jax.Array,
-) -> jax.Array:
-    history = system.force_model.init_history(j.shape, state.dim)
-    return acc + _virial_values(state, system, i, j, history, valid > 0, offsets)
-
-
-@jax.jit
-def _reduce_virial(
-    state: State, system: System, group_id: jax.Array | None = None
-) -> tuple[System, jax.Array]:
-    """Sum the contact virial over the collider's native pair traversal.
-
-    No pair array is collected. Returns one partial virial per sphere, shape
-    ``(N, dim, dim)``, or NaN when the search overflowed.
-    """
-    from ..colliders import (
-        Collider,
-        DynamicCellList,
-        DynamicMultiCellList,
-        NaiveSimulator,
-        NeighborList,
-    )
-    from ..colliders._neighbor_cache import _valid_pairs, pair_sources
-    from ..colliders.cell_list import _traverse_pairs as cell_traverse
-    from ..colliders.multi_cell_list import _traverse_pairs as multi_traverse
-
-    system = _prepare_system(state, system)
-    collider = system.collider
-    offsets = _body_offsets(state, system, group_id)
-    initial = jnp.zeros((state.dim, state.dim), dtype=state.pos_c.dtype)
-    if not state.N or type(collider) is Collider:
-        rows = jnp.zeros((state.N, *initial.shape), dtype=initial.dtype)
-        overflow = jnp.asarray(False)
-    elif isinstance(collider, NeighborList):
-        sources = pair_sources(collider)
-        i = jnp.minimum(sources, state.N - 1)
-        j, valid = _valid_pairs(collider.neighbor_list)
-        values = _virial_values(state, system, i, j, collider.history, valid, offsets)
-        rows = jax.ops.segment_sum(values, sources, num_segments=state.N + 1)[: state.N]
-        overflow = collider.overflow
-    elif isinstance(collider, (DynamicCellList, DynamicMultiCellList)):
-        reach = jnp.max(system.force_model.search_radii(state, system), initial=0.0)
-        search_range = jnp.maximum(jnp.max(jnp.abs(collider.neighbor_mask)), 1)
-        cell_size = jnp.maximum(collider.cell_size, 2 * reach / search_range)
-        traverse = (
-            multi_traverse
-            if isinstance(collider, DynamicMultiCellList)
-            else cell_traverse
-        )
-        rows, overflow = traverse(
-            state,
-            system,
-            cell_size,
-            collider.neighbor_mask,
-            partial(_cell_virial, system=system, offsets=offsets),
-            initial,
-        )
-    elif isinstance(collider, NaiveSimulator):
-        from ..colliders.naive import _dense_history
-
-        neighbors = jnp.arange(state.N)
-        history = _dense_history(state, system, collider.history)
-
-        def row(args: tuple[jax.Array, jax.Array]) -> jax.Array:
-            i, row_history = args
-            valid = valid_interaction_mask(
-                state.clump_id[i],
-                state.clump_id,
-                state.bond_id[i],
-                neighbors,
-                system.interact_same_bond_id,
-            ).astype(bool)
-            return _virial_values(
-                state, system, i, neighbors, row_history, valid, offsets
-            ).sum(axis=0)
-
-        rows = jax.lax.map(row, (neighbors, history), batch_size=min(state.N, 32))
-        overflow = jnp.asarray(False)
-    else:
-        raise NotImplementedError(
-            f"Pair traversal is unavailable for {type(collider).__name__}."
-        )
-    rows = jnp.where(overflow, jnp.nan, rows)
-    return _record_overflow(system, overflow), rows
-
-
 @cache
-def _stress_force_type(model_type: type, trace_only: bool) -> type:
-    """Force law that also reports each pair's virial after its torque.
+def _virial_force_type(model_type: type, trace_only: bool) -> type:
+    """Subclass of a force law that appends each pair's virial to its torque.
 
-    The pair virial ``Rij outer Fij / 2`` is appended to the torque as
-    ``dim**2`` extra channels, or its trace ``Rij . Fij / 2`` as one channel
-    with ``trace_only``. Colliders sum those channels per sphere in the same
-    loop as the forces, so the contact stress costs no second traversal.
+    The extra channels hold ``rij outer Fij / 2`` as ``dim**2`` values, or its
+    trace ``rij . Fij / 2`` as one value with ``trace_only``, where ``rij`` is
+    the displacement from sphere ``j`` to sphere ``i``. Colliders sum the
+    channels per sphere in the same loop as the forces and torques.
     """
 
     @jax.tree_util.register_dataclass
     @dataclasses.dataclass(slots=True)
-    class StressForce(model_type):  # type: ignore[misc, valid-type]
+    class VirialForce(model_type):  # type: ignore[misc, valid-type]
         @property
         def has_pair_torque(self) -> bool:
             return True
@@ -369,61 +258,155 @@ def _stress_force_type(model_type: type, trace_only: bool) -> type:
                 advance_history=advance_history,
                 quasistatic=quasistatic,
             )
-            dim = force.shape[-1]
-            # The caller stores each sphere's body offset in the velocity field.
-            lever = system.domain.displacement(pos[i], pos[j], system) - (
-                state.vel[i] - state.vel[j]
-            )
+            lever = system.domain.displacement(pos[i], pos[j], system)
             if trace_only:
                 virial = 0.5 * jnp.sum(lever * force, axis=-1, keepdims=True)
             else:
                 lever = jnp.broadcast_to(lever, force.shape)
                 virial = 0.5 * (lever[..., :, None] * force[..., None, :])
-                virial = virial.reshape(force.shape[:-1] + (dim * dim,))
-            angular = 1 if dim == 2 else 3
-            return (
-                force,
-                jnp.concatenate((torque[..., :angular], virial), axis=-1),
-                history,
-            )
+                virial = virial.reshape((*force.shape[:-1], -1))
+            # A law may size its torque from ``state.torque``, which already
+            # has room for the virial channels.
+            angular = 1 if force.shape[-1] == 2 else 3
+            torque = jnp.concatenate((torque[..., :angular], virial), axis=-1)
+            return force, torque, history
 
-    return StressForce
+    return VirialForce
 
 
-def _forces_and_virial(
-    state: State, system: System, offsets: jax.Array, *, trace_only: bool = False
+def _pair_forces_and_virial(
+    state: State,
+    system: System,
+    *,
+    trace_only: bool = False,
+    advance_history: bool = True,
+    quasistatic: bool = False,
 ) -> tuple[State, System, jax.Array]:
-    """Pair forces, torques, and the contact virial tensor in one collider pass.
+    """Pair forces with the sphere-level virial ``sum(i < j, rij outer Fij)``.
 
-    Forces are rate-independent and history is not advanced, as in a
-    quasistatic evaluation. The virial is ``sum(i < j, Rij outer Fij)`` with
-    ``Rij`` between body reference points; ``offsets`` are the body offsets of
-    :func:`_body_offsets`. Returns the state with pair forces and torques, the
-    system with any refreshed collider cache, and the virial of shape
-    ``(dim, dim)``. ``trace_only`` accumulates and returns only its scalar
-    trace, which is all a pressure needs and is cheaper.
+    ``rij`` joins sphere centers. The state and system are those returned by
+    ``system.collider.compute_force``. The virial has shape ``(dim, dim)``, or
+    is its scalar trace with ``trace_only``.
     """
     model = system.force_model
     dim, angular = state.dim, state.torque.shape[-1]
-    substitute = _stress_force_type(type(model), trace_only)(
+    channels = 1 if trace_only else dim * dim
+    if not state.N:
+        shape = () if trace_only else (dim, dim)
+        return state, system, jnp.zeros(shape, dtype=state.pos_c.dtype)
+    substitute = _virial_force_type(type(model), trace_only)(
         **{f.name: getattr(model, f.name) for f in dataclasses.fields(model)}
     )
-    channels = 1 if trace_only else dim * dim
     wide = jnp.zeros(
-        state.torque.shape[:-1] + (angular + channels,), dtype=state.torque.dtype
+        (*state.torque.shape[:-1], angular + channels), dtype=state.torque.dtype
     )
     probe, evaluated = system.collider.compute_force(
-        replace(state, vel=offsets, torque=wide),
+        replace(state, torque=wide),
         replace(system, force_model=substitute),
-        advance_history=False,
-        quasistatic=True,
+        advance_history=advance_history,
+        quasistatic=quasistatic,
     )
+    if probe.torque.shape[-1] != angular + channels:
+        raise NotImplementedError(
+            f"{type(system.collider).__name__} does not sum the extra pair "
+            "channels that carry the contact virial."
+        )
     virial = jnp.sum(probe.torque[..., angular:], axis=-2)
     virial = virial[..., 0] if trace_only else virial.reshape(dim, dim)
     evaluated_state = replace(
         state, force=probe.force, torque=probe.torque[..., :angular]
     )
     return evaluated_state, replace(evaluated, force_model=model), virial
+
+
+def _to_body_virial(
+    virial: jax.Array, offsets: jax.Array, force: jax.Array
+) -> jax.Array:
+    """Move a sphere-level virial to lever arms between body reference points.
+
+    With ``rij = Rij + oi - oj`` for the offsets ``o`` of the spheres from
+    their body reference points and ``fi`` the total pair force on sphere
+    ``i``, ``sum(i < j, Rij outer Fij) = sum(i < j, rij outer Fij) -
+    sum(i, oi outer fi)``. A scalar ``virial`` is treated as the trace.
+    """
+    if virial.ndim == 0:
+        return virial - jnp.sum(offsets * force)
+    return virial - jnp.einsum("ni,nj->ij", offsets, force)
+
+
+def compute_forces_and_virial(
+    state: State,
+    system: System,
+    *,
+    group_id: jax.Array | None = None,
+    trace_only: bool = False,
+    advance_history: bool = True,
+    quasistatic: bool = False,
+) -> tuple[State, System, jax.Array]:
+    r"""Evaluate pair forces and the contact virial in one collider pass.
+
+    The returned state and system are those of
+    ``system.collider.compute_force`` with the same ``advance_history`` and
+    ``quasistatic``. The collider sums each pair's virial per sphere in the
+    same loop as the forces, so the virial
+
+    .. math::
+
+        W = \sum_{i<j} R_{ij} \otimes F_{ij}
+
+    adds no second traversal. :math:`R_{ij}` joins the reference points of the
+    bodies holding spheres ``i`` and ``j``, as in
+    :func:`compute_contact_stress_tensor`. The contact stress is ``W / V`` and
+    the contact pressure ``trace(W) / (dim * V)``.
+
+    Parameters
+    ----------
+    group_id : jax.Array, optional
+        Integer body labels of shape ``(N,)`` in ``[0, N)`` for states whose
+        bodies are sets of bonded spheres. Without it, every sphere or rigid
+        clump is its own body.
+    trace_only : bool, optional
+        Accumulate and return only ``trace(W)``, a scalar, which is all a
+        pressure needs.
+    advance_history, quasistatic : bool, optional
+        Forwarded to the collider and the force law.
+
+    Returns
+    -------
+    Tuple[State, System, jax.Array]
+        The state with pair forces and torques, the system with any refreshed
+        collider cache and advanced history, and the virial of shape
+        ``(dim, dim)`` or ``()``.
+    """
+    evaluated_state, system, virial = _pair_forces_and_virial(
+        state,
+        system,
+        trace_only=trace_only,
+        advance_history=advance_history,
+        quasistatic=quasistatic,
+    )
+    offsets = (
+        state._pos_p_rot if group_id is None else _body_offsets(state, system, group_id)
+    )
+    virial = _to_body_virial(virial, offsets, evaluated_state.force)
+    return evaluated_state, system, virial
+
+
+@jax.jit
+def _contact_virial(
+    state: State, system: System, group_id: jax.Array | None = None
+) -> tuple[System, jax.Array]:
+    """Contact virial of the current configuration, NaN when the search overflowed."""
+    system = _prepare_system(state, system)
+    probe, evaluated, virial = _pair_forces_and_virial(
+        state, system, advance_history=False
+    )
+    virial = _to_body_virial(
+        virial, _body_offsets(state, system, group_id), probe.force
+    )
+    overflow = evaluated.collider.overflow
+    virial = jnp.where(overflow, jnp.nan, virial)
+    return _record_overflow(evaluated, overflow), virial
 
 
 @jax.jit
@@ -525,7 +508,8 @@ def compute_contact_stress_tensor(
     ``[0, N)``, as for :func:`scale_to_packing_fraction <jaxdem.utils.packing_utils.scale_to_packing_fraction>`. Without it, states with
     bonds derive the labels from the bond graph through a host callback.
 
-    This reduction is JIT-compatible and does not collect a contact list.
+    The virial is summed in one collider force pass, which is JIT-compatible
+    and does not collect a contact list.
     An optional ContactData snapshot avoids reevaluating the force law.
     History and particle dynamics are unchanged. An incomplete search raises
     on the host; compiled calls return NaN and set the returned system's
@@ -533,9 +517,8 @@ def compute_contact_stress_tensor(
     """
     _validate_state(state)
     if contacts is None:
-        system, rows = _reduce_virial(state, system, group_id)
+        system, virial = _contact_virial(state, system, group_id)
         _check_search(system)
-        virial = rows.sum(axis=0)
     else:
         i, j = contacts.pair_ids.T
         offsets = _body_offsets(state, system, group_id)

@@ -71,6 +71,34 @@ class Integrator(Factory, ABC):
 
     @staticmethod
     @jax.jit(inline=True)
+    @partial(jax.named_call, name="Integrator.compute_force")
+    def compute_force(state: State, system: System) -> tuple[State, System]:
+        """Evaluate the pair forces of a step.
+
+        System calls the linear integrator's implementation between the
+        ``step_before_force`` and ``step_after_force`` hooks. The default
+        evaluates the collider. Override it to collect a quantity from the
+        same pass, such as the contact virial of
+        :func:`compute_forces_and_virial <jaxdem.utils.contacts.compute_forces_and_virial>`
+        for pressure coupling.
+
+        Parameters
+        ----------
+        state : State
+            Current state of the simulation.
+        system : System
+            Simulation system configuration.
+
+        Returns
+        -------
+        Tuple[State, System]
+            The state with pair forces and torques, and the updated system.
+
+        """
+        return system.collider.compute_force(state, system)
+
+    @staticmethod
+    @jax.jit(inline=True)
     @partial(jax.named_call, name="Integrator.step_after_force")
     def step_after_force(state: State, system: System) -> tuple[State, System]:
         """Advance the simulation state after the force evaluation.

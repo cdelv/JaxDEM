@@ -343,13 +343,13 @@ def _run_pallas_cell_forces(
     """Launch Triton sorted-grid CellList force kernel for any ``ForceModel``."""
     from .._partition import PAIR_UNROLL
 
-    dim, ang_dim = fspec.dim, fspec.ang_dim
+    dim, t_dim = fspec.dim, fspec.torque_width
     has_batch = batch_size > 0
     dtype = fspec.out_dtype
     int_dtype = args[layout.index["cell_off"]].dtype
 
     f_shape = (batch_size, N * dim) if has_batch else (N * dim,)
-    t_shape = (batch_size, N * ang_dim) if has_batch else (N * ang_dim,)
+    t_shape = (batch_size, N * t_dim) if has_batch else (N * t_dim,)
     tile_shape = (batch_size, N) if has_batch else (N,)
     out_shapes: list[Any] = [shape_dtype(f_shape, dtype)]
     if fspec.has_torque:
@@ -399,7 +399,7 @@ def _run_pallas_cell_forces(
         pre_env = eval_force_pre(fspec, rv, s, m_s)
 
         z_f = tuple(jnp.zeros((BLOCK,), dtype=dtype) for _ in range(dim))
-        z_t = tuple(jnp.zeros((BLOCK,), dtype=dtype) for _ in range(ang_dim))
+        z_t = tuple(jnp.zeros((BLOCK,), dtype=dtype) for _ in range(t_dim))
         z_tile = (jnp.zeros((BLOCK,), dtype=int_dtype),)
         init_carry = (
             z_f + (z_t if fspec.has_torque else ()) + (z_tile if count_tiles else ())
@@ -438,8 +438,8 @@ def _run_pallas_cell_forces(
                 df, dt_vec = eval_force_pair(fspec, pre_env, rv, k, valid)
                 new_f = tuple(acc[d] + df[d] for d in range(dim))
                 if fspec.has_torque:
-                    new_t = tuple(acc[dim + d] + dt_vec[d] for d in range(ang_dim))
-                    return new_f + new_t + (acc[dim + ang_dim :] if count_tiles else ())
+                    new_t = tuple(acc[dim + d] + dt_vec[d] for d in range(t_dim))
+                    return new_f + new_t + (acc[dim + t_dim :] if count_tiles else ())
                 return new_f + (acc[dim:] if count_tiles else ())
 
             return jax.lax.fori_loop(0, max_c, inner, carry)
@@ -463,7 +463,7 @@ def _run_pallas_cell_forces(
         store_vec(f_out_ref, b, has_batch, out_idx, dim, res[:dim], m_s)
         if fspec.has_torque and t_out_ref is not None:
             store_vec(
-                t_out_ref, b, has_batch, out_idx, ang_dim, res[dim : dim + ang_dim], m_s
+                t_out_ref, b, has_batch, out_idx, t_dim, res[dim : dim + t_dim], m_s
             )
         if count_tiles and tile_out_ref is not None:
             store1(tile_out_ref, b, has_batch, s, res[-1], m_s)
@@ -607,7 +607,7 @@ def try_pallas_cell_forces(
     )
     if fspec is None or fspec.has_torque != want_torque:
         return None
-    dim, ang_dim = fspec.dim, fspec.ang_dim
+    dim, t_dim = fspec.dim, fspec.torque_width
     flat_args, layout = pack.build()
 
     gpu_eval = batched_pallas(
@@ -630,7 +630,7 @@ def try_pallas_cell_forces(
     def gpu_wrapped(_pm: Any, hov: Any, *kargs: Any) -> tuple[Any, jax.Array]:
         out = gpu_eval(*kargs)
         f_out = out[0].reshape(n, dim)
-        acc_out: Any = (f_out, out[1].reshape(n, ang_dim)) if want_torque else f_out
+        acc_out: Any = (f_out, out[1].reshape(n, t_dim)) if want_torque else f_out
         if count_tiles:
             assert tile_capacity is not None
             ov = (jnp.sum(out[-1], dtype=cell_offsets.dtype) > tile_capacity) | hov

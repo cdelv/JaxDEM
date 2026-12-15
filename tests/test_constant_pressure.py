@@ -360,7 +360,7 @@ def test_system_method_forwards_the_target_pressure():
     "collider", ["naive", "NeighborList", "CellList", "MultiCellList"]
 )
 def test_one_pass_matches_separate_force_and_stress_evaluations(dim, collider):
-    """The stress accumulated in the force pass equals the direct reduction."""
+    """The virial summed in the force pass equals the sum over collected contacts."""
     from jaxdem.utils.particle_creation import create_ga_state, distribute_bodies
 
     state = create_ga_state(
@@ -390,15 +390,152 @@ def test_one_pass_matches_separate_force_and_stress_evaluations(dim, collider):
     expected, system = system.collider.compute_force(
         state, system, advance_history=False, quasistatic=True
     )
-    _, _, stress = contact.compute_contact_stress_tensor(state, system)
+    _, _, contacts = contact.get_contacts(state, system)
+    _, _, stress = contact.compute_contact_stress_tensor(
+        state, system, contacts=contacts
+    )
     assert float(jnp.max(jnp.abs(expected.force))) > 0
 
-    offsets = contact._body_offsets(state, system, None)
-    evaluated, _, virial = jax.jit(contact._forces_and_virial)(state, system, offsets)
+    evaluated, _, virial = jax.jit(
+        lambda st, sy: contact.compute_forces_and_virial(
+            st, sy, advance_history=False, quasistatic=True
+        )
+    )(state, system)
 
     np.testing.assert_allclose(evaluated.force, expected.force, atol=1e-12)
     np.testing.assert_allclose(evaluated.torque, expected.torque, atol=1e-12)
     assert evaluated.torque.shape == state.torque.shape
     np.testing.assert_allclose(
         virial / jnp.prod(system.domain.box_size), stress, rtol=1e-9, atol=1e-12
+    )
+
+
+def _thermal_clumps(collider, frictional=False):
+    """Overlapping clumps with nonzero velocities, optionally with sliding friction."""
+    from jaxdem.utils.particle_creation import create_ga_state, distribute_bodies
+
+    state = create_ga_state(
+        N=12,
+        nv=3,
+        dim=2,
+        particle_radius=0.5,
+        asperity_radius=0.3,
+        core_type="phantom",
+        n_samples=256,
+        mesh_type="fibonacci",
+        seed=7,
+    )
+    state, box = distribute_bodies(state, phi=0.3, seed=7)
+    system = jd.System.create(
+        state=state,
+        dt=1e-3,
+        domain_type="periodic",
+        domain_kw={"box_size": box},
+        collider_type=collider,
+        collider_kw=_collider_options(state, collider, 1.3),
+        **(
+            {
+                "force_model": jd.forces.CundallStrackForce(),
+                "mat_table": jd.MaterialTable.from_materials(
+                    [
+                        jd.Material.create(
+                            "elasticfrict",
+                            density=1.0,
+                            young=1.0,
+                            poisson=0.0,
+                            e=0.8,
+                            mu=0.5,
+                            mu_r=0.0,
+                        )
+                    ]
+                ),
+            }
+            if frictional
+            else {"mat_table": _materials()}
+        ),
+    )
+    packed = 4.0 * jd.utils.compute_packing_fraction(state, system)
+    state, system = jd.utils.scale_to_packing_fraction(state, system, packed)
+    state = jd.utils.thermal.set_temperature(
+        state, 1e-3, can_rotate=True, subtract_drift=True, seed=3
+    )
+    return jd.System.initialize(state, system)
+
+
+@pytest.mark.parametrize(
+    ("collider", "frictional"),
+    [
+        ("naive", False),
+        ("naive", True),
+        ("NeighborList", False),
+        ("NeighborList", True),
+        ("CellList", False),
+    ],
+)
+def test_dynamic_pass_matches_the_plain_force_pass(collider, frictional):
+    """A dynamic, history-advancing pass returns the collider's own forces."""
+    state, system = _thermal_clumps(collider, frictional)
+    expected, advanced = system.collider.compute_force(state, system)
+    # The contact list reads the advanced history that the pass forces used.
+    _, _, contacts = contact.get_contacts(state, advanced)
+    _, _, stress = contact.compute_contact_stress_tensor(
+        state, advanced, contacts=contacts
+    )
+
+    evaluated, evaluated_system, virial = jax.jit(contact.compute_forces_and_virial)(
+        state, system
+    )
+    _, _, trace = jax.jit(
+        lambda st, sy: contact.compute_forces_and_virial(st, sy, trace_only=True)
+    )(state, system)
+
+    assert float(jnp.max(jnp.abs(expected.force))) > 0
+    np.testing.assert_allclose(evaluated.force, expected.force, atol=1e-12)
+    np.testing.assert_allclose(evaluated.torque, expected.torque, atol=1e-12)
+    np.testing.assert_array_equal(state.vel, evaluated.vel)
+    if frictional:
+        assert float(jnp.max(jnp.abs(advanced.collider.history))) > 0
+        np.testing.assert_allclose(
+            evaluated_system.collider.history, advanced.collider.history, atol=1e-12
+        )
+    volume = jnp.prod(system.domain.box_size)
+    np.testing.assert_allclose(virial / volume, stress, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(trace, jnp.trace(virial), rtol=1e-9, atol=1e-12)
+
+
+def test_an_integrator_can_collect_the_virial_from_the_step_force_pass():
+    """Overriding the force hook leaves the trajectory unchanged and tracks pressure."""
+    from dataclasses import dataclass, replace
+
+    from jaxdem.integrators import LinearIntegrator, VelocityVerlet
+
+    @LinearIntegrator.register("verlet_with_virial_test")
+    @jax.tree_util.register_dataclass
+    @dataclass(slots=True)
+    class VerletWithVirial(VelocityVerlet):
+        virial: jax.Array
+
+        @staticmethod
+        def compute_force(state, system):
+            state, system, virial = contact.compute_forces_and_virial(
+                state, system, trace_only=True
+            )
+            integrator = replace(system.linear_integrator, virial=virial)
+            return state, replace(system, linear_integrator=integrator)
+
+    state, system = _thermal_clumps("NeighborList")
+    tracked = replace(system, linear_integrator=VerletWithVirial(virial=jnp.zeros(())))
+    plain_state, plain_system = system.step(state, system, n=25)
+    tracked_state, tracked_system = tracked.step(state, tracked, n=25)
+
+    np.testing.assert_allclose(tracked_state.pos_c, plain_state.pos_c, atol=1e-12)
+    np.testing.assert_allclose(tracked_state.vel, plain_state.vel, atol=1e-12)
+    np.testing.assert_allclose(tracked_state.ang_vel, plain_state.ang_vel, atol=1e-12)
+    _, _, pressure = contact.compute_contact_pressure(plain_state, plain_system)
+    volume = jnp.prod(plain_system.domain.box_size)
+    assert float(pressure) > 0
+    np.testing.assert_allclose(
+        tracked_system.linear_integrator.virial / (plain_state.dim * volume),
+        pressure,
+        rtol=1e-9,
     )

@@ -53,7 +53,12 @@ def _extract_router_entries(
     from ...forces.law_combiner import LawCombiner
     from ...forces.router import ForceRouter
 
-    if not isinstance(force_model, ForceRouter):
+    # Per-entry kernels evaluate the table laws directly, which is the router's
+    # force only when a subclass does not override it.
+    if (
+        not isinstance(force_model, ForceRouter)
+        or type(force_model).force is not ForceRouter.force
+    ):
         return None
     S = len(force_model.table)
     if S < 2:
@@ -89,7 +94,7 @@ def _run_pallas_csr_forces(
     add_clump_torque: bool = True,
 ) -> tuple[jax.Array, ...]:
     """Launch Triton CSR force kernel (1D unbatched or 2D batched) for any ``ForceModel``."""
-    dim, ang_dim = fspec.dim, fspec.ang_dim
+    dim, ang_dim, t_dim = fspec.dim, fspec.ang_dim, fspec.torque_width
     has_batch = batch_size > 0
     dtype = fspec.out_dtype
     cap = args[layout.index["nbr"]].shape[-1]
@@ -104,7 +109,7 @@ def _run_pallas_csr_forces(
     )
 
     f_shape = (batch_size, N * dim) if has_batch else (N * dim,)
-    t_shape = (batch_size, N * ang_dim) if has_batch else (N * ang_dim,)
+    t_shape = (batch_size, N * t_dim) if has_batch else (N * t_dim,)
     out_shapes: list[Any] = [shape_dtype(f_shape, dtype)]
     if emit_torque:
         out_shapes.append(shape_dtype(t_shape, dtype))
@@ -173,7 +178,7 @@ def _run_pallas_csr_forces(
             pre_env = eval_force_pre(fspec, rv, i, row_ok)
 
             z_f = tuple(jnp.zeros((BLOCK,), dtype=dtype) for _ in range(dim))
-            z_t = tuple(jnp.zeros((BLOCK,), dtype=dtype) for _ in range(ang_dim))
+            z_t = tuple(jnp.zeros((BLOCK,), dtype=dtype) for _ in range(t_dim))
             init_carry = z_f + z_t if fspec.has_torque else z_f
 
             def body(
@@ -232,7 +237,7 @@ def _run_pallas_csr_forces(
                     )
                 new_f = tuple(carry[d] + df[d] for d in range(dim))
                 if fspec.has_torque:
-                    new_t = tuple(carry[dim + d] + dt_vec[d] for d in range(ang_dim))
+                    new_t = tuple(carry[dim + d] + dt_vec[d] for d in range(t_dim))
                     return new_f + new_t
                 return new_f
 
@@ -243,14 +248,17 @@ def _run_pallas_csr_forces(
                 f_res = tuple(f_prev[d] + f_res[d] for d in range(dim))
             store_vec(f_out_ref, b, has_batch, i, dim, f_res, row_ok)
             if emit_torque and t_out_ref is not None:
-                t_res = res[dim : dim + ang_dim] if fspec.has_torque else z_t
+                t_res = res[dim : dim + t_dim] if fspec.has_torque else z_t
                 if add_clump_torque and not fspec.only_spheres:
                     cr = triton_cross(dim, ppr_i, f_res)
-                    t_res = tuple(t_res[d] + cr[d] for d in range(ang_dim))
+                    t_res = (
+                        tuple(t_res[d] + cr[d] for d in range(ang_dim))
+                        + t_res[ang_dim:]
+                    )
                 if add_prev_t:
-                    t_prev = rv.load_vec("t_acc", i, ang_dim, row_ok)
-                    t_res = tuple(t_prev[d] + t_res[d] for d in range(ang_dim))
-                store_vec(t_out_ref, b, has_batch, i, ang_dim, t_res, row_ok)
+                    t_prev = rv.load_vec("t_acc", i, t_dim, row_ok)
+                    t_res = tuple(t_prev[d] + t_res[d] for d in range(t_dim))
+                store_vec(t_out_ref, b, has_batch, i, t_dim, t_res, row_ok)
 
         if species_pair is not None:
             jax.lax.cond(
@@ -327,7 +335,6 @@ def _pallas_csr_router_forces(
     col: Any = system.collider
     n = state.N
     dim = int(pos.shape[-1])
-    ang_dim = 3 if dim == 3 else 1
     total_hist_width = math.prod(system.force_model.history_shape(dim))
     only_spheres = bool(state.only_spheres)
 
@@ -502,7 +509,7 @@ def _pallas_csr_router_forces(
 
         force = f_buf.reshape(n, dim)
         torque = (
-            t_buf.reshape(n, ang_dim)
+            t_buf.reshape(st.torque.shape)
             if (any_torque and t_buf is not None)
             else jnp.zeros_like(st.torque)
         )
@@ -553,7 +560,6 @@ def pallas_csr_forces(
     col: Any = system.collider
     n = state.N
     dim = int(pos.shape[-1])
-    ang_dim = 3 if dim == 3 else 1
     hist_width = math.prod(system.force_model.history_shape(dim))
 
     pack = ArgPack()
@@ -598,7 +604,7 @@ def pallas_csr_forces(
         out = gpu_eval(*kargs)
         force = out[0].reshape(n, dim)
         if fspec.has_torque or (not fspec.only_spheres):
-            torque = out[1].reshape(n, ang_dim)
+            torque = out[1].reshape(n, fspec.torque_width)
         else:
             torque = jnp.zeros_like(st.torque)
         hist = (

@@ -98,7 +98,7 @@ def _step_once(state: State, system: System) -> tuple[State, System]:
             state.pos, state, system
         )
         system = dataclasses.replace(system, bonded_force_model=bonded_force_model)
-    state, system = system.collider.compute_force(state, system)
+    state, system = system.linear_integrator.compute_force(state, system)
     system = dataclasses.replace(
         system,
         search_overflow=system.search_overflow | system.collider.overflow,

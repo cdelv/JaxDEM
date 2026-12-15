@@ -229,6 +229,7 @@ class ForceSpec:
     compiled: CompiledJaxpr
     dim: int
     ang_dim: int
+    torque_width: int
     hist_shape: tuple[int, ...]
     hist_width: int
     has_torque: bool
@@ -531,9 +532,13 @@ def compile_force_spec(
     if len(outvars) != 3:
         return None
     f_aval, t_aval, h_aval = (v.aval for v in outvars)
+    # A law may append extra per-pair channels after its torque; the kernels
+    # sum all ``torque_width`` components per particle.
+    t_shape = tuple(getattr(t_aval, "shape", ()))
     if (
         tuple(getattr(f_aval, "shape", ())) != (dim,)
-        or tuple(getattr(t_aval, "shape", ())) != (ang_dim,)
+        or len(t_shape) != 1
+        or t_shape[0] < ang_dim
         or tuple(getattr(h_aval, "shape", ())) != hist_shape
     ):
         return None
@@ -542,6 +547,7 @@ def compile_force_spec(
         compiled=compiled,
         dim=dim,
         ang_dim=ang_dim,
+        torque_width=t_shape[0],
         hist_shape=hist_shape,
         hist_width=hist_width,
         has_torque=bool(force_model.has_pair_torque),
@@ -1628,7 +1634,7 @@ def eval_force_pair(
         )
     else:
         dt = tuple(
-            jnp.zeros((block,), dtype=spec.out_dtype) for _ in range(spec.ang_dim)
+            jnp.zeros((block,), dtype=spec.out_dtype) for _ in range(spec.torque_width)
         )
 
     if (
