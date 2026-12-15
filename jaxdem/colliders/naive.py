@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 from jax.custom_batching import custom_vmap
 
-from ..utils.linalg import cross, norm2
+from ..utils.linalg import add_lever_torque, cross, norm2
 from . import Collider, valid_interaction_mask
 from ._partition import _vec_sum
 
@@ -340,9 +340,9 @@ class NaiveSimulator(Collider):
             f_i = jnp.sum(res_f, axis=0)
             if has_torque:
                 res_t = jnp.where(mask[..., None] > 0, res_t, 0.0)
-                t_i = jnp.sum(res_t, axis=0) + (
-                    0.0 if state.only_spheres else cross(pos_pi, f_i)
-                )
+                t_i = jnp.sum(res_t, axis=0)
+                if not state.only_spheres:
+                    t_i = add_lever_torque(t_i, pos_pi, f_i)
             else:
                 t_i = (
                     jnp.zeros_like(state.torque[i])
@@ -425,7 +425,9 @@ def _naive_stateless_force(
             return force, torque
         force = _vec_sum(raw[0], 1)
         torque = _vec_sum(raw[1], 1)
-        return force, (torque if state.only_spheres else torque + cross(pos_p, force))
+        return force, (
+            torque if state.only_spheres else add_lever_torque(torque, pos_p, force)
+        )
 
     row_tile = min(n, row_tile)
     col_tile = min(n, col_tile)
@@ -501,7 +503,9 @@ def _naive_stateless_force(
         )
         return force, torque
     force, torque = acc[0][:n], acc[1][:n]
-    return force, (torque if state.only_spheres else torque + cross(pos_p, force))
+    return force, (
+        torque if state.only_spheres else add_lever_torque(torque, pos_p, force)
+    )
 
 
 def _naive_tile_sizes(n: int, batch_size: int) -> tuple[int, int]:

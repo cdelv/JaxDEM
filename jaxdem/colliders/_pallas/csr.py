@@ -322,7 +322,7 @@ def _pallas_csr_router_forces(
     pure_fallback: Callable[[], tuple[jax.Array, jax.Array, jax.Array]],
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Evaluate a multi-species ``ForceRouter`` via one lightweight Triton kernel per entry."""
-    from ...utils.linalg import cross
+    from ...utils.linalg import add_lever_torque
 
     col: Any = system.collider
     n = state.N
@@ -507,7 +507,7 @@ def _pallas_csr_router_forces(
             else jnp.zeros_like(st.torque)
         )
         if not only_spheres:
-            torque = torque + cross(st._pos_p_rot, force)
+            torque = add_lever_torque(torque, st._pos_p_rot, force)
         hist = (
             h_buf.reshape(sy.collider.history.shape)
             if (any_write_hist and h_buf is not None)

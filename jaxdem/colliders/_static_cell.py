@@ -16,7 +16,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 
-from ..utils.linalg import cross, norm2
+from ..utils.linalg import add_lever_torque, cross, norm2
 from . import valid_interaction_mask
 from ._cell_lookup import _static_cell_starts as _cell_starts
 from ._partition import (
@@ -932,7 +932,9 @@ def _static_compute_force(
         force, torque = out
         state.force = force
         state.torque = (
-            torque if state.only_spheres else torque + cross(state._pos_p_rot, force)
+            torque
+            if state.only_spheres
+            else add_lever_torque(torque, state._pos_p_rot, force)
         )
     system.collider.overflow = overflow
     return state, system

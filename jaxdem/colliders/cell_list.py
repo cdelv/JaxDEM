@@ -16,7 +16,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from ..domains import SearchGeometry
-from ..utils.linalg import cross, norm2
+from ..utils.linalg import add_lever_torque, cross, norm2
 from . import Collider, valid_interaction_mask
 from ._cell_lookup import _cell_starts
 from ._cell_options import (
@@ -1200,7 +1200,9 @@ class _CellListBase(Collider):
             )
             state.force = sum_f
             state.torque = (
-                sum_t if state.only_spheres else sum_t + cross(state._pos_p_rot, sum_f)
+                sum_t
+                if state.only_spheres
+                else add_lever_torque(sum_t, state._pos_p_rot, sum_f)
             )
         system.collider.overflow = hash_overflow
         return state, system

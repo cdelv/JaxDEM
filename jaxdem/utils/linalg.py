@@ -212,6 +212,21 @@ def unit_and_norm(v: jax.Array) -> tuple[jax.Array, jax.Array]:
     return v * inv_norm[..., None], norm_v
 
 
+def add_lever_torque(torque: jax.Array, arm: jax.Array, force: jax.Array) -> jax.Array:
+    """Add the moment ``arm x force`` to the angular components of ``torque``.
+
+    A force law may append extra per-pair channels after its torque. Colliders
+    sum them per sphere like the torque itself, and the lever moment is added
+    to the leading angular components only, so the extra channels come back
+    as plain pair sums.
+    """
+    lever = cross(arm, force)
+    width = lever.shape[-1]
+    if torque.shape[-1] == width:
+        return torque + lever
+    return torque.at[..., :width].add(lever)
+
+
 @jax.jit(inline=True)
 @partial(jax.named_call, name="utils.cross_3X3D_1X2D")
 def cross_3X3D_1X2D(w: jax.Array, r: jax.Array) -> jax.Array:

@@ -346,7 +346,9 @@ def _rotation_pullback(rotation: jax.Array, gradient: jax.Array) -> jax.Array:
         return gradient
     q = Quaternion(rotation[..., :1], rotation[..., 1:])
     prod = Quaternion(jnp.zeros_like(q.w), gradient) @ q
-    return 2.0 * jnp.concatenate([prod.w, prod.xyz], axis=-1) / norm2(rotation)[..., None]
+    return (
+        2.0 * jnp.concatenate([prod.w, prod.xyz], axis=-1) / norm2(rotation)[..., None]
+    )
 
 
 def _rotation_residual(rotation: jax.Array, gradient: jax.Array) -> jax.Array:
@@ -459,6 +461,9 @@ def minimize(
     max_steps: int = 10000,
     force_tol: float = 1e-12,
     torque_tol: float | None = None,
+    target_pressure: float | None = None,
+    pressure_tol: float | None = None,
+    box_mass: float | None = None,
 ) -> MinimizationResult:
     """Minimize the configured objective over body positions and orientations.
 
@@ -480,6 +485,18 @@ def minimize(
         Absolute tolerance on the maximum Euclidean torque norm over free
         bodies. AD objectives use their world angular gradient instead.
         ``None`` uses the numerical value of ``force_tol``.
+    target_pressure : float or None, optional
+        ``None`` relaxes at fixed volume. A value also relaxes the box volume
+        until the contact pressure equals it; see the notes.
+    pressure_tol : float or None, optional
+        Absolute tolerance on ``|pressure - target_pressure|``. ``None`` uses
+        the numerical value of ``force_tol``. Used only with
+        ``target_pressure``.
+    box_mass : float or None, optional
+        Fictitious mass of the box strain for dynamics optimizers, in units of
+        mass times length squared. ``None`` uses ``dim**2`` times the total
+        free mass times the squared mean body spacing. Used only with
+        ``target_pressure``.
 
     Returns
     -------
@@ -493,9 +510,10 @@ def minimize(
     ------
     ValueError
         If no optimizer is configured, if the physical objective uses a
-        managed force without a matching energy function, or if a
+        managed force without a matching energy function, if a
         history-dependent force law is minimized with an optimizer that
-        requires objective values.
+        requires objective values, or if ``target_pressure`` is given with a
+        ``target_fn`` or a non-periodic domain.
 
     Notes
     -----
@@ -552,7 +570,34 @@ def minimize(
     the stored history unchanged. Search rebuilds remap surviving pairs and
     initialize new pairs. A custom ``target_fn`` is differentiated with the
     stored history fixed and does not advance it.
+
+    With ``target_pressure``, the box volume is one more coordinate and the
+    objective is the enthalpy ``U + target_pressure * V``. The box changes
+    isotropically; bodies translate with it without deforming or rotating, and
+    a Lees-Edwards shear strain is kept. Every optimizer supported at fixed
+    volume is supported, because the enthalpy is an ordinary function of the
+    body coordinates and one strain coordinate. Convergence additionally
+    requires the contact pressure, computed with body lever arms as in
+    :func:`compute_contact_pressure <jaxdem.utils.contacts.compute_contact_pressure>`,
+    to be within ``pressure_tol`` of the target. The returned system holds the
+    final box, and the reported energy is the potential energy, not the
+    enthalpy. The pressure is accumulated in the same collider pass as the
+    forces. Fixed-volume relaxation takes none of this code.
     """
+    if target_pressure is not None:
+        from .pressure import minimize_at_pressure
+
+        return minimize_at_pressure(
+            state,
+            system,
+            max_steps=max_steps,
+            force_tol=force_tol,
+            torque_tol=torque_tol,
+            target_pressure=target_pressure,
+            pressure_tol=pressure_tol,
+            box_mass=box_mass,
+        )
+
     import optax  # type: ignore[import-untyped]
 
     if system.minimizer is None:

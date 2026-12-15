@@ -1052,6 +1052,9 @@ class System:
         max_steps: int = 10000,
         force_tol: float = 1e-12,
         torque_tol: float | None = None,
+        target_pressure: float | None = None,
+        pressure_tol: float | None = None,
+        box_mass: float | None = None,
     ) -> MinimizationResult:
         """Relax until both free-body residual norms meet tolerance.
 
@@ -1061,6 +1064,7 @@ class System:
         optimizer, and their pair history advances along the optimizer path.
         Residuals are mechanical forces and torques for force-based relaxation,
         or objective gradients for energies and targets differentiated by AD.
+        ``target_pressure`` also relaxes the box volume to that contact pressure.
         See :func:`jaxdem.minimizers.minimize <jaxdem.minimizers.routines.minimize>` for convergence and optimizer
         behavior.
         """
@@ -1072,6 +1076,9 @@ class System:
             max_steps=max_steps,
             force_tol=force_tol,
             torque_tol=torque_tol,
+            target_pressure=target_pressure,
+            pressure_tol=pressure_tol,
+            box_mass=box_mass,
         )
 
     def _serialize_force_functions(self) -> list[dict[str, Any]] | None:

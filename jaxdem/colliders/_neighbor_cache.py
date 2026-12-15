@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
-from ..utils.linalg import cross, norm, norm2
+from ..utils.linalg import add_lever_torque, cross, norm, norm2
 from . import valid_interaction_mask
 from ._cell_lookup import _cell_starts
 from ._partition import (
@@ -2362,7 +2362,7 @@ def _finalize_csr_forces(state: Any, system: Any, out: Any) -> tuple[Any, Any]:
     else:
         force, torque = out
         if not state.only_spheres:
-            torque = torque + cross(state._pos_p_rot, force)
+            torque = add_lever_torque(torque, state._pos_p_rot, force)
     return force, torque
 
 
@@ -3035,7 +3035,7 @@ def forces(
         )
         return (
             force,
-            torque + cross(state._pos_p_rot, force),
+            add_lever_torque(torque, state._pos_p_rot, force),
             history if write_history else col.history,
         )
 
@@ -3096,7 +3096,7 @@ def _fixed_pool_forces(
     )
     return (
         force,
-        torque + cross(state._pos_p_rot, force),
+        add_lever_torque(torque, state._pos_p_rot, force),
         history if write_history else col.history,
     )
 
@@ -3153,7 +3153,7 @@ def _flat_forces(
     else:
         force = jax.ops.segment_sum(f, src, num_segments=state.N)
         torque = jax.ops.segment_sum(t, src, num_segments=state.N)
-    return force, torque + cross(state._pos_p_rot, force), history
+    return force, add_lever_torque(torque, state._pos_p_rot, force), history
 
 
 @forces.defjvp

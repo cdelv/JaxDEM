@@ -27,10 +27,11 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+import dataclasses
 import math
 import warnings
 from dataclasses import replace
-from functools import partial
+from functools import cache, partial
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import numpy as np
@@ -327,6 +328,102 @@ def _reduce_virial(
         )
     rows = jnp.where(overflow, jnp.nan, rows)
     return _record_overflow(system, overflow), rows
+
+
+@cache
+def _stress_force_type(model_type: type, trace_only: bool) -> type:
+    """Force law that also reports each pair's virial after its torque.
+
+    The pair virial ``Rij outer Fij / 2`` is appended to the torque as
+    ``dim**2`` extra channels, or its trace ``Rij . Fij / 2`` as one channel
+    with ``trace_only``. Colliders sum those channels per sphere in the same
+    loop as the forces, so the contact stress costs no second traversal.
+    """
+
+    @jax.tree_util.register_dataclass
+    @dataclasses.dataclass(slots=True)
+    class StressForce(model_type):  # type: ignore[misc, valid-type]
+        @property
+        def has_pair_torque(self) -> bool:
+            return True
+
+        @staticmethod
+        def force(
+            i: jax.Array,
+            j: jax.Array,
+            pos: jax.Array,
+            state: State,
+            system: System,
+            history: jax.Array,
+            *,
+            advance_history: bool = True,
+            quasistatic: bool = False,
+        ) -> tuple[jax.Array, jax.Array, jax.Array]:
+            force, torque, history = model_type.force(  # type: ignore[attr-defined]
+                i,
+                j,
+                pos,
+                state,
+                system,
+                history,
+                advance_history=advance_history,
+                quasistatic=quasistatic,
+            )
+            dim = force.shape[-1]
+            # The caller stores each sphere's body offset in the velocity field.
+            lever = system.domain.displacement(pos[i], pos[j], system) - (
+                state.vel[i] - state.vel[j]
+            )
+            if trace_only:
+                virial = 0.5 * jnp.sum(lever * force, axis=-1, keepdims=True)
+            else:
+                lever = jnp.broadcast_to(lever, force.shape)
+                virial = 0.5 * (lever[..., :, None] * force[..., None, :])
+                virial = virial.reshape(force.shape[:-1] + (dim * dim,))
+            angular = 1 if dim == 2 else 3
+            return (
+                force,
+                jnp.concatenate((torque[..., :angular], virial), axis=-1),
+                history,
+            )
+
+    return StressForce
+
+
+def _forces_and_virial(
+    state: State, system: System, offsets: jax.Array, *, trace_only: bool = False
+) -> tuple[State, System, jax.Array]:
+    """Pair forces, torques, and the contact virial tensor in one collider pass.
+
+    Forces are rate-independent and history is not advanced, as in a
+    quasistatic evaluation. The virial is ``sum(i < j, Rij outer Fij)`` with
+    ``Rij`` between body reference points; ``offsets`` are the body offsets of
+    :func:`_body_offsets`. Returns the state with pair forces and torques, the
+    system with any refreshed collider cache, and the virial of shape
+    ``(dim, dim)``. ``trace_only`` accumulates and returns only its scalar
+    trace, which is all a pressure needs and is cheaper.
+    """
+    model = system.force_model
+    dim, angular = state.dim, state.torque.shape[-1]
+    substitute = _stress_force_type(type(model), trace_only)(
+        **{f.name: getattr(model, f.name) for f in dataclasses.fields(model)}
+    )
+    channels = 1 if trace_only else dim * dim
+    wide = jnp.zeros(
+        state.torque.shape[:-1] + (angular + channels,), dtype=state.torque.dtype
+    )
+    probe, evaluated = system.collider.compute_force(
+        replace(state, vel=offsets, torque=wide),
+        replace(system, force_model=substitute),
+        advance_history=False,
+        quasistatic=True,
+    )
+    virial = jnp.sum(probe.torque[..., angular:], axis=-2)
+    virial = virial[..., 0] if trace_only else virial.reshape(dim, dim)
+    evaluated_state = replace(
+        state, force=probe.force, torque=probe.torque[..., :angular]
+    )
+    return evaluated_state, replace(evaluated, force_model=model), virial
 
 
 @jax.jit
