@@ -115,13 +115,17 @@ class PeriodicDomain(Domain):
             (self.box_size, jnp.zeros((3,), dtype=self.box_size.dtype))
         )
 
-    def search_geometry_drift(
-        self, previous: jax.Array, old_pos: jax.Array
-    ) -> jax.Array:
-        """Bound periodic image motion for changes along any box axes."""
+    def search_geometry_scale(self, previous: jax.Array) -> jax.Array:
+        """Return the per-axis box scale; periodic images move exactly with it.
+
+        With ``x = anchor + scale * (x0 - anchor) + u`` for each particle, the
+        separation of a pair through any fixed image is ``scale * r0 + u_i -
+        u_j``, because the image offsets ``n * L`` scale with the box. A box
+        change therefore adds no image motion beyond the scale itself.
+        """
         old_box = previous[: self.box_size.size]
-        images, _ = _image_span(old_box, self.box_size, old_pos)
-        return jnp.sum(images * jnp.abs(self.box_size - old_box))
+        known = old_box > 0
+        return jnp.where(known, self.box_size / jnp.where(known, old_box, 1.0), 1.0)
 
     @staticmethod
     @jax.jit(inline=True)

@@ -147,21 +147,20 @@ class LeesEdwardsDomain(PeriodicDomain):
     def search_geometry_drift(
         self, previous: jax.Array, old_pos: jax.Array
     ) -> jax.Array:
-        """Bound box and shear image motion, including unwrapped coordinates."""
+        """Bound shear image motion that the box scale does not carry.
+
+        The box scale carries the old image offset ``gamma0 * L0_beta`` to
+        ``scale_alpha * gamma0 * L0_beta``. The current offset differs from
+        that by a shift per image crossed along ``beta``, which is zero for an
+        isotropic rescale at fixed strain and the plain offset change for a
+        strain increment at fixed box.
+        """
         old_box = previous[: self.box_size.size]
-        images, lengths = _image_span(old_box, self.box_size, old_pos)
+        images, _ = _image_span(old_box, self.box_size, old_pos)
+        scale = self.search_geometry_scale(previous)
         old_offset = previous[self.box_size.size] * old_box[self.beta]
         offset = self.gamma * self.box_size[self.beta]
-        beta_images = images[self.beta]
-        flow_images = jnp.ceil(
-            images[self.alpha]
-            + beta_images
-            * jnp.maximum(jnp.abs(old_offset), jnp.abs(offset))
-            / lengths[self.alpha]
-        )
-        images = images.at[self.alpha].set(flow_images)
-        box_drift = jnp.sum(images * jnp.abs(self.box_size - old_box))
-        return box_drift + beta_images * jnp.abs(offset - old_offset)
+        return images[self.beta] * jnp.abs(offset - scale[self.alpha] * old_offset)
 
     def neighbor_cells(
         self,

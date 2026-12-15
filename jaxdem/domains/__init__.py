@@ -65,10 +65,21 @@ class Domain(Factory, ABC):
         """Return fixed-shape geometry data used to validate search caches."""
         return jnp.zeros((self.box_size.shape[0] + 3,), dtype=self.box_size.dtype)
 
+    def search_geometry_scale(self, previous: jax.Array) -> jax.Array | None:
+        """Return the per-axis box scale since a geometry snapshot, or ``None``.
+
+        A domain whose periodic images move with its box returns the ratio of
+        the current box to the snapshot box. A search cache then measures
+        travel from the old positions carried by that scale about the anchor,
+        so a rescale that moves particles with the box spends little skin.
+        Domains without such images return ``None``.
+        """
+        return None
+
     def search_geometry_drift(
         self, previous: jax.Array, old_pos: jax.Array
     ) -> jax.Array:
-        """Bound image motion since the geometry snapshot of the last cache build."""
+        """Bound image motion since the snapshot that the box scale does not carry."""
         return jnp.asarray(0.0, dtype=self.box_size.dtype)
 
     def neighbor_cells(

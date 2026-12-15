@@ -1929,6 +1929,9 @@ class _CacheCheck:
     displacement: Any | None
     rebuild: Any
     geometry_changed: Any
+    state: Any
+    system: Any
+    horizon: int
 
     def travel_displacement(self, col: Any) -> Any:
         if self.displacement is not None:
@@ -1936,18 +1939,70 @@ class _CacheCheck:
         max_disp2 = jnp.max(norm2(self.pos - col.old_pos), initial=0.0)
         return 2.0 * jnp.sqrt(jax.lax.stop_gradient(max_disp2))
 
-    def needs_rebuild(self, domain: Any, col: Any) -> Any:
-        need_drift = self.geometry_changed & (~self.rebuild)
-        return self.rebuild | jax.lax.cond(
-            _shared_any(need_drift),
-            lambda _: need_drift
-            & (
-                self.travel_displacement(col)
-                + domain.search_geometry_drift(col.metric_snapshot, col.old_pos)
-                > _skin_left(col, self.cutoff)
-            ),
-            lambda _: jnp.zeros_like(need_drift, dtype=bool),
+    def needs_rebuild(self, domain: Any, col: Any, *, gated: bool = True) -> Any:
+        """Whether the cache must be rebuilt, including after a geometry change.
+
+        ``gated=False`` evaluates the geometry branch without a conditional,
+        for callers that only run once the geometry is known to have changed.
+        """
+        scale = domain.search_geometry_scale(col.metric_snapshot)
+        if scale is None:
+            need_drift = self.geometry_changed & (~self.rebuild)
+            return self.rebuild | jax.lax.cond(
+                _shared_any(need_drift),
+                lambda _: need_drift
+                & (
+                    self.travel_displacement(col)
+                    + domain.search_geometry_drift(col.metric_snapshot, col.old_pos)
+                    > _skin_left(col, self.cutoff)
+                ),
+                lambda _: jnp.zeros_like(need_drift, dtype=bool),
+                None,
+            )
+        if not gated:
+            return self._rescaled_needs_rebuild(domain, col, scale)
+        return jax.lax.cond(
+            _shared_any(self.geometry_changed),
+            lambda _: self._rescaled_needs_rebuild(domain, col, scale),
+            lambda _: self.rebuild,
             None,
+        )
+
+    def _rescaled_needs_rebuild(self, domain: Any, col: Any, scale: Any) -> Any:
+        """Rebuild decision once the periodic geometry differs from the last build.
+
+        Travel is measured from the old positions carried along with the box.
+        With ``x = anchor + scale * (x0 - anchor) + u``, a pair's separation
+        through a fixed image is ``scale * r0 + u_i - u_j`` plus the image
+        motion the scale does not carry, so its old separation is at most
+        ``(r + 2 max|u| + drift) / min(scale)``. A pair now within its reach
+        ``c`` was therefore listed (old separation ``<= c + skin``) while
+        ``2 max|u| + drift + (1 - min(scale)) * (c + skin) <= skin``. This
+        replaces the plain travel test in ``rebuild``, which charges the
+        carried motion itself.
+        """
+        dim = self.pos.shape[-1]
+        other = (
+            (col.n_build_times == 0)
+            | col.invalidated
+            | jnp.any(self.metric[dim + 1 :] != col.metric_snapshot[dim + 1 :])
+            | (col.skin != col.skin_snapshot)
+            | (self.facet_id != col.facet_id_snapshot)
+        )
+        ref = col.old_pos + (scale - 1.0) * (col.old_pos - domain.anchor)
+        if self.horizon > 0:
+            travel = 2.0 * _motion_bound(
+                self.state, self.system, self.pos, ref, self.horizon
+            )
+        else:
+            max_disp2 = jnp.max(norm2(self.pos - ref), initial=0.0)
+            travel = 2.0 * jnp.sqrt(jax.lax.stop_gradient(max_disp2))
+        skin = _skin_left(col, self.cutoff) - jnp.maximum(
+            1.0 - jnp.min(scale), 0.0
+        ) * (col.physical_cutoff_snapshot + col.skin)
+        drift = domain.search_geometry_drift(col.metric_snapshot, col.old_pos)
+        return jnp.where(
+            self.geometry_changed, other | (travel + drift > skin), self.rebuild
         )
 
 
@@ -1962,16 +2017,15 @@ def _max_facet_id(state: Any) -> Any:
     )
 
 
-def _motion_bound(state: Any, system: Any, pos: Any, horizon: int) -> Any:
-    """Largest per-sphere travel since the last build, plus predicted travel.
+def _motion_bound(state: Any, system: Any, pos: Any, ref: Any, horizon: int) -> Any:
+    """Largest per-sphere travel from ``ref`` since the last build, plus predicted travel.
 
     Each sphere adds a heuristic ``t |v| + t^2 |a| / 2`` estimate with
     ``t = horizon * dt`` (linear speed, clump rotational speed, and linear
     acceleration; angular acceleration and future force growth are caught on
     deferred steps by :func:`_flag_skin_violation`).
     """
-    col = system.collider
-    travel = norm(pos - col.old_pos)
+    travel = norm(pos - ref)
     speed = norm(state.vel)
     if not state.only_spheres:
         speed = speed + norm(state.ang_vel) * norm(state._pos_p_rot)
@@ -2001,7 +2055,7 @@ def _inspect_cache(state: Any, system: Any, pos: Any, *, horizon: int) -> _Cache
     skin = _skin_left(col, cutoff)
 
     if horizon > 0:
-        displacement = 2.0 * _motion_bound(state, system, pos, horizon)
+        displacement = 2.0 * _motion_bound(state, system, pos, col.old_pos, horizon)
         skin_spent = displacement > skin
     else:
         displacement = None
@@ -2026,6 +2080,9 @@ def _inspect_cache(state: Any, system: Any, pos: Any, *, horizon: int) -> _Cache
         displacement=displacement,
         rebuild=rebuild,
         geometry_changed=geometry_changed,
+        state=state,
+        system=system,
+        horizon=horizon,
     )
 
 
@@ -2123,7 +2180,10 @@ def check_and_rebuild(state: Any, system: Any, *, pos: Any | None = None) -> Any
     Particle motion since the last build and any change of the periodic
     geometry since the last build are both charged against the skin: a pair
     separation can change by at most twice the largest displacement, plus
-    the domain's bound on image motion. Changes to the search axes, the
+    the domain's bound on image motion. After a box rescale, displacement is
+    measured from the old positions carried along with the box, so a rescale
+    that moves particles with the box spends only the contraction of the
+    list radius. Changes to the search axes, the
     required reach, or the skin itself always rebuild. Adding facets also
     rebuilds, even when an existing larger primitive keeps the global reach
     unchanged. Manual rewiring of ``clump_id``, ``bond_id``, or
@@ -2781,8 +2841,26 @@ def _rebuild_and_forces_switch(
     bucket_idx, use_two_tier = _csr_dispatch_index(n, deg, max_deg)
     dispatch_idx = jnp.where(needs_check, 0, bucket_idx + 1)
 
+    rescalable = system.domain.search_geometry_scale(col.metric_snapshot) is not None
+
     def do_rebuild_and_eval(_: Any) -> tuple[Any, Any, Any]:
-        sys_new = check_and_rebuild(state, system)
+        if rescalable:
+            # A changed box sends every step here, and the list usually stays
+            # valid. Skipping the rebuild through a zero-iteration loop keeps
+            # the cache in place instead of copying it out of a conditional.
+            _, checked = jax.lax.while_loop(
+                lambda carry: carry[0],
+                lambda carry: (
+                    jnp.asarray(False),
+                    check_and_rebuild(
+                        state, replace(system, collider=carry[1])
+                    ).collider,
+                ),
+                (_shared_any(chk.needs_rebuild(system.domain, col, gated=False)), col),
+            )
+            sys_new = replace(system, collider=checked)
+        else:
+            sys_new = check_and_rebuild(state, system)
         col_new = sys_new.collider
         max_d = _shared_max(
             jnp.max(col_new.row_offsets[1:] - col_new.row_offsets[:-1], initial=0)

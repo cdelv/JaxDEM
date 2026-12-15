@@ -68,6 +68,25 @@ class NeighborList(Collider):
     .. math::
         \max_{k} \|\Delta \mathbf{x}_k\| > \frac{\text{skin}}{2}
 
+    When a periodic box has been rescaled since the last rebuild, with scale
+    :math:`\mathbf{s} = \mathbf{L} / \mathbf{L}^0` per axis, displacements are
+    measured from the old positions carried along with the box about its
+    anchor :math:`\mathbf{a}`:
+
+    .. math::
+        \Delta \mathbf{x}_i = \mathbf{x}_i - \left[\mathbf{a} + \mathbf{s} \odot (\mathbf{x}_i^0 - \mathbf{a})\right]
+
+    Periodic image offsets scale with the box, so a pair's old separation is
+    at most :math:`(d_{ij} + 2 \max_k \|\Delta \mathbf{x}_k\|) / \min(\mathbf{s})`,
+    and the collider rebuilds as soon as:
+
+    .. math::
+        2 \max_{k} \|\Delta \mathbf{x}_k\| + \max(1 - \min(\mathbf{s}), 0)\,(\text{cutoff} + \text{skin}) > \text{skin}
+
+    A rescale that moves particles with the box (:meth:`Domain.resize <jaxdem.domains.Domain.resize>`,
+    constant-pressure minimization) therefore spends skin in proportion to
+    the strain times the list radius, not the box length.
+
     Runtime and Cost Analysis
     -------------------------
     The computational cost of simulations using neighbor lists has two parts:
