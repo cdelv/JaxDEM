@@ -1,52 +1,27 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Part of the JaxDEM project - https://github.com/cdelv/JaxDEM
-"""Post-processing and analysis utilities.
+"""Structure and dynamics from saved trajectories.
 
-This subpackage provides a binned-accumulation engine for JAX:
-
-- Bin specifications (time bins, lag bins) in :mod:`jaxdem.analysis.bins`
-- Flattening bins to index-pairs in :mod:`jaxdem.analysis.pairs`
-- A JAX engine (vmap + segment_sum) in :mod:`jaxdem.analysis.engine`
-- Example kernels in :mod:`jaxdem.analysis.kernels`
+:func:`correlate <jaxdem.analysis.correlate.correlate>` averages a function of
+two frames over particles and start frames, for example
+``correlate(msd, positions, steps)``.
 """
 
 from __future__ import annotations
 
-from .bins import (
-    BinSpec,
-    TimeBins,
-    LagBinsExact,
-    LagBinsLinear,
-    LagBinsLog,
-    LagBinsPseudoLog,
-)
-from .engine import Binned, clear_jit_cache, evaluate_binned
-from .kernels import (
-    KernelFn,
-    msd_kernel,
-    isf_self_isotropic_kernel,
-    unwrap_angles_2d,
-    msad_kernel_2d,
-    isf_angular_kernel_2d,
-)
-from .pairs import Pairs, build_pairs
+from .correlate import Correlation, cage_relative, chi4, correlate, log_steps
+from .kernels import isf, msd, overlap, unwrap_angles
+from .structure import radial_distribution
 
 __all__ = [
-    "BinSpec",
-    "Binned",
-    "KernelFn",
-    "LagBinsExact",
-    "LagBinsLinear",
-    "LagBinsLog",
-    "LagBinsPseudoLog",
-    "Pairs",
-    "TimeBins",
-    "build_pairs",
-    "clear_jit_cache",
-    "evaluate_binned",
-    "msd_kernel",
-    "isf_self_isotropic_kernel",
-    "unwrap_angles_2d",
-    "msad_kernel_2d",
-    "isf_angular_kernel_2d",
+    "Correlation",
+    "cage_relative",
+    "chi4",
+    "correlate",
+    "isf",
+    "log_steps",
+    "msd",
+    "overlap",
+    "radial_distribution",
+    "unwrap_angles",
 ]
