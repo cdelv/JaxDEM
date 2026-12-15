@@ -87,6 +87,37 @@ class Collider(Factory, ABC):
         """Return this collider with any search cache marked invalid."""
         return self
 
+    def carry_frame(
+        self,
+        previous: jax.Array,
+        current: jax.Array,
+        matrix: jax.Array,
+        anchor: jax.Array,
+        contraction: jax.Array,
+    ) -> Collider:
+        """Carry a cached search frame through an affine deformation of the domain.
+
+        A domain calls this when it deforms itself by a linear map about its
+        anchor, so a cache can follow the deformation without waiting for
+        its next validity check. Colliders without a search cache return
+        themselves.
+
+        Parameters
+        ----------
+        previous, current : jax.Array
+            :meth:`Domain.search_geometry_snapshot <jaxdem.domains.Domain.search_geometry_snapshot>`
+            before and after the deformation.
+        matrix : jax.Array
+            Linear map of shape ``(dim, dim)`` that takes every periodic image
+            vector of the previous geometry to one of the current geometry.
+        anchor : jax.Array
+            Fixed point of the map, shape ``(dim,)``.
+        contraction : jax.Array
+            Smallest factor by which the map scales the length of a vector:
+            its smallest singular value.
+        """
+        return self
+
     @property
     def _step_check_interval(self) -> int:
         """Steps between rebuild checks inside :meth:`System.step`."""

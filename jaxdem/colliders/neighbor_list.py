@@ -68,10 +68,25 @@ class NeighborList(Collider):
     .. math::
         \max_{k} \|\Delta \mathbf{x}_k\| > \frac{\text{skin}}{2}
 
-    When a periodic box has been rescaled since the last rebuild, with scale
+    A domain that deforms itself affinely (:meth:`Domain.resize <jaxdem.domains.Domain.resize>`,
+    :meth:`LeesEdwardsDomain.shear <jaxdem.domains.lees_edwards.LeesEdwardsDomain.shear>`)
+    carries the cache with it. For the linear map :math:`\mathbf{A}` about the
+    anchor :math:`\mathbf{a}`, the reference positions become
+    :math:`\mathbf{a} + \mathbf{A}(\mathbf{x}_i^0 - \mathbf{a})` and the
+    periodic image vectors map to those of the new geometry. Every stored
+    separation becomes :math:`\mathbf{A}\,\mathbf{d}_{ij}^0`, no shorter than
+    :math:`\sigma\,d_{ij}^0` for the smallest singular value :math:`\sigma` of
+    :math:`\mathbf{A}`, so the skin left for travel shrinks by
+
+    .. math::
+        \max(1 - \sigma, 0)\,(\text{cutoff} + \text{skin})
+
+    and displacements are then measured from the carried reference positions.
+    Particles that the domain moved by the same map have not travelled.
+
+    When the lengths of a periodic box are changed directly, with scale
     :math:`\mathbf{s} = \mathbf{L} / \mathbf{L}^0` per axis, displacements are
-    measured from the old positions carried along with the box about its
-    anchor :math:`\mathbf{a}`:
+    measured from the reference positions scaled about the anchor:
 
     .. math::
         \Delta \mathbf{x}_i = \mathbf{x}_i - \left[\mathbf{a} + \mathbf{s} \odot (\mathbf{x}_i^0 - \mathbf{a})\right]
@@ -83,9 +98,8 @@ class NeighborList(Collider):
     .. math::
         2 \max_{k} \|\Delta \mathbf{x}_k\| + \max(1 - \min(\mathbf{s}), 0)\,(\text{cutoff} + \text{skin}) > \text{skin}
 
-    A rescale that moves particles with the box (:meth:`Domain.resize <jaxdem.domains.Domain.resize>`,
-    constant-pressure minimization) therefore spends skin in proportion to
-    the strain times the list radius, not the box length.
+    Either way, a deformation that moves particles with the box spends skin
+    in proportion to the strain times the list radius, not the box length.
 
     Runtime and Cost Analysis
     -------------------------
@@ -284,6 +298,24 @@ class NeighborList(Collider):
         """Request a rebuild at the next force or energy evaluation."""
         return replace(self, invalidated=jnp.asarray(True))
 
+    def carry_frame(
+        self,
+        previous: jax.Array,
+        current: jax.Array,
+        matrix: jax.Array,
+        anchor: jax.Array,
+        contraction: jax.Array,
+    ) -> Collider:
+        """Move the build positions and geometry snapshot with a deformation.
+
+        See :func:`carry_frame <jaxdem.colliders._neighbor_cache.carry_frame>`.
+        """
+        from ._neighbor_cache import carry_frame
+
+        return cast(
+            Collider, carry_frame(self, previous, current, matrix, anchor, contraction)
+        )
+
     @property
     def _step_check_interval(self) -> int:
         return self.check_every
@@ -301,6 +333,9 @@ class NeighborList(Collider):
 
     skin_snapshot: jax.Array = field(default_factory=lambda: jnp.asarray(-1.0))
     """Neighbor-list skin used for the last build."""
+
+    skin_budget: jax.Array = field(default_factory=lambda: jnp.asarray(-1.0))
+    """Skin of the last build that carried deformations have not spent."""
 
     facet_id_snapshot: jax.Array = field(default_factory=lambda: jnp.asarray(-2))
     """Largest allocated facet ID at the last build, including shared facets."""
@@ -505,6 +540,7 @@ class NeighborList(Collider):
             metric_snapshot=jnp.zeros((state.dim + 3,), dtype=state.pos.dtype),
             physical_cutoff_snapshot=jnp.asarray(-1.0, dtype=state.pos.dtype),
             skin_snapshot=jnp.asarray(-1.0, dtype=state.pos.dtype),
+            skin_budget=jnp.asarray(-1.0, dtype=state.pos.dtype),
             facet_id_snapshot=jnp.asarray(-2, dtype=state.facet_id.dtype),
             invalidated=jnp.asarray(True),
             check_every=check_every,

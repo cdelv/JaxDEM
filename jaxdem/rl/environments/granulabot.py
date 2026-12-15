@@ -350,7 +350,7 @@ def rebuild_status(
     cutoff = jnp.maximum(col.cutoff, 2 * jnp.max(search_radii, initial=0.0))
     displacement = 2.0 * jnp.sqrt(jnp.max(norm2(state.pos - col.old_pos), initial=0.0))
     needs_check = (
-        (displacement > col.skin)
+        (displacement > col.skin_budget)
         | (col.n_build_times == 0)
         | col.invalidated
         | jnp.any(metric != col.metric_snapshot)

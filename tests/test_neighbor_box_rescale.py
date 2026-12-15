@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Part of the JaxDEM project - https://github.com/cdelv/JaxDEM
-"""A box rescale must not let the cached neighbor list miss a contact.
+"""A deformed box must not let the cached neighbor list miss a contact.
 
-The neighbor list measures travel from the old positions carried along with
-the box, so a rescale that moves particles with the box spends little skin.
-Every case here compares the cached-list forces with an all-pairs calculation.
+``Domain.resize`` and ``LeesEdwardsDomain.shear`` carry the cached list with
+the deformation, and a box changed directly is handled at the next validity
+check. Either way a deformation that moves particles with the box spends
+little skin. Every case here compares the cached-list forces with an
+all-pairs calculation.
 """
 
 import jax
@@ -254,4 +256,136 @@ def test_dynamics_after_a_resize_match_all_pairs(check_every):
     assert not bool(cached.search_overflow)
     np.testing.assert_allclose(listed.pos, reference.pos, rtol=0, atol=1e-9)
     # 24 steps at this speed travel far less than the skin.
+    assert int(cached.collider.n_build_times) == built
+
+
+def _step(cached_force, exact_force, state, cached, exact):
+    """Evaluate both colliders at ``cached``'s domain; return the updated cache."""
+    listed, cached = cached_force(state, cached)
+    reference, _ = exact_force(state, replace(exact, domain=cached.domain))
+    assert not bool(cached.collider.overflow)
+    assert float(jnp.max(jnp.abs(reference.force))) > 0.0
+    np.testing.assert_allclose(listed.force, reference.force, rtol=1e-9, atol=1e-10)
+    np.testing.assert_allclose(listed.torque, reference.torque, rtol=1e-9, atol=1e-10)
+    return cached
+
+
+def _jostle(state, amplitude, rng):
+    unit = rng.normal(size=state.pos_c.shape)
+    unit /= np.linalg.norm(unit, axis=-1, keepdims=True)
+    return replace(state, pos_c=state.pos_c + amplitude * jnp.asarray(unit))
+
+
+@pytest.mark.parametrize("domain_type", ["periodic", "leesedwards"])
+def test_resize_and_shear_carry_the_cache_frame(domain_type):
+    """A carried cache sees an unchanged geometry and keeps its list."""
+    state, cached, exact = _spheres(2, domain_type, seed=6)
+    cached_force, exact_force = _force(cached), _force(exact)
+    _, cached = cached_force(state, cached)
+    built = int(cached.collider.n_build_times)
+    budget = float(cached.collider.skin_budget)
+    assert budget == SKIN
+
+    state, cached = cached.domain.resize(state, cached, cached.domain.box_size * 0.99)
+    np.testing.assert_array_equal(
+        cached.collider.metric_snapshot, cached.domain.search_geometry_snapshot()
+    )
+    np.testing.assert_allclose(cached.collider.old_pos, state.pos, atol=1e-12)
+    assert float(cached.collider.skin_budget) == pytest.approx(
+        SKIN - 0.01 * LIST_RADIUS, rel=1e-12
+    )
+    cached = _step(cached_force, exact_force, state, cached, exact)
+
+    if domain_type == "leesedwards":
+        state, cached = cached.domain.shear(state, cached, 0.01)
+        np.testing.assert_array_equal(
+            cached.collider.metric_snapshot, cached.domain.search_geometry_snapshot()
+        )
+        np.testing.assert_allclose(cached.collider.old_pos, state.pos, atol=1e-12)
+        cached = _step(cached_force, exact_force, state, cached, exact)
+
+    assert int(cached.collider.n_build_times) == built
+    assert float(cached.collider.skin_budget) < budget
+
+
+@pytest.mark.parametrize("spread", [False, True])
+@pytest.mark.parametrize("domain_type", ["periodic", "leesedwards"])
+@pytest.mark.parametrize("dim", [2, 3])
+def test_carried_deformations_never_miss_a_contact(dim, domain_type, spread):
+    """Random sequences of rescales, shear steps and particle motion."""
+    state, cached, exact = _spheres(dim, domain_type, spread=spread, seed=7)
+    cached_force, exact_force = _force(cached), _force(exact)
+    cached = _step(cached_force, exact_force, state, cached, exact)
+    rng = np.random.default_rng(8)
+
+    kept, builds = 0, int(cached.collider.n_build_times)
+    for trial in range(60):
+        kind = trial % 3
+        if kind == 0:
+            scale = np.full(dim, rng.uniform(0.98, 1.02))
+        elif kind == 1:
+            scale = rng.uniform(0.98, 1.02, dim)
+        if kind < 2:
+            box = cached.domain.box_size * jnp.asarray(scale)
+            state, cached = cached.domain.resize(state, cached, box)
+        elif domain_type == "leesedwards":
+            state, cached = cached.domain.shear(state, cached, rng.uniform(-0.03, 0.03))
+        state = _jostle(state, rng.uniform(0.0, 0.03), rng)
+        cached = _step(cached_force, exact_force, state, cached, exact)
+        kept += int(cached.collider.n_build_times) == builds
+        builds = int(cached.collider.n_build_times)
+    # The comparison only tests a carried list on the steps that kept it.
+    assert kept >= 30
+
+
+def test_shear_keeps_the_list_until_the_strain_spends_the_skin():
+    state, cached, exact = _spheres(2, "leesedwards", n=1024, gamma=0.0, seed=9)
+    cached_force, exact_force = _force(cached), _force(exact)
+    cached = _step(cached_force, exact_force, state, cached, exact)
+    built = int(cached.collider.n_build_times)
+    # One image across the gradient boundary moves by the strain times the box.
+    assert 0.02 * float(cached.domain.box_size[1]) > SKIN
+
+    # Each step shortens a separation by at most half its strain, so the skin
+    # lasts until the list radius has shrunk to the cutoff.
+    step = 4e-3
+    lasting = 2.0 * np.log(LIST_RADIUS / CUTOFF)
+    shear = jax.jit(lambda s, y: y.domain.shear(s, y, step))
+    for k in range(1, int(1.2 * lasting / step)):
+        state, cached = shear(state, cached)
+        if k % 10 == 0:
+            cached = _step(cached_force, exact_force, state, cached, exact)
+            rebuilt = int(cached.collider.n_build_times) > built
+            assert rebuilt == (k * step > lasting), k * step
+    assert int(cached.collider.n_build_times) == built + 1
+
+
+def test_shear_keeps_the_list_for_rigid_clumps():
+    from jaxdem.utils.particle_creation import create_ga_state, distribute_bodies
+
+    state = create_ga_state(
+        N=40,
+        nv=3,
+        dim=2,
+        particle_radius=0.5,
+        asperity_radius=0.3,
+        core_type="phantom",
+        n_samples=256,
+        mesh_type="fibonacci",
+        seed=1,
+    )
+    state, box = distribute_bodies(state, phi=0.55, seed=1)
+    cached = _system(state, box, "NeighborList", "leesedwards")
+    exact = _system(state, box, "naive", "leesedwards")
+    cached_force, exact_force = _force(cached), _force(exact)
+
+    # Compress first so that clumps overlap and carry torques.
+    state, cached = cached.domain.resize(state, cached, cached.domain.box_size * 0.8)
+    cached = _step(cached_force, exact_force, state, cached, exact)
+    built = int(cached.collider.n_build_times)
+
+    # Members keep their offsets, so each travels by strain times its offset.
+    for _ in range(20):
+        state, cached = cached.domain.shear(state, cached, 5e-3)
+        cached = _step(cached_force, exact_force, state, cached, exact)
     assert int(cached.collider.n_build_times) == built

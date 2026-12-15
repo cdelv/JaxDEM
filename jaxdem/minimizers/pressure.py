@@ -170,7 +170,15 @@ def minimize_at_pressure(
         trial = replace(trial, pos_c=trial.pos_c + (reference - anchor) * (scale - 1.0))
         box = box0 * scale
         domain = replace(current.domain, box_size=box, inv_box_size=1.0 / box)
-        return trial, replace(current, domain=domain)
+        matrix, contraction = current.domain.frame_map(box / current.domain.box_size)
+        collider = current.collider.carry_frame(
+            current.domain.search_geometry_snapshot(),
+            domain.search_geometry_snapshot(),
+            matrix,
+            anchor,
+            contraction,
+        )
+        return trial, replace(current, domain=domain, collider=collider)
 
     def forces_and_pressure(
         trial: State, trial_system: System, *, keep_forces: bool = False

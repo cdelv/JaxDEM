@@ -65,6 +65,16 @@ class Domain(Factory, ABC):
         """Return fixed-shape geometry data used to validate search caches."""
         return jnp.zeros((self.box_size.shape[0] + 3,), dtype=self.box_size.dtype)
 
+    def frame_map(self, scale: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """Return the linear map of a per-axis box rescale and its contraction.
+
+        The map of shape ``(dim, dim)`` takes every periodic image vector of
+        this domain to the corresponding one of the rescaled domain. The
+        contraction is the smallest factor by which the map scales the length
+        of a vector.
+        """
+        return jnp.diag(scale), jnp.min(scale)
+
     def search_geometry_scale(self, previous: jax.Array) -> jax.Array | None:
         """Return the per-axis box scale since a geometry snapshot, or ``None``.
 
@@ -307,9 +317,16 @@ class Domain(Factory, ABC):
             com = total / jnp.maximum(counts[:, None], 1.0)
             offset = ((com - domain.anchor) * (scale - 1.0))[group_id]
         new_state = replace(state, pos_c=state.pos_c + offset)
-        new_system = replace(
-            system, domain=replace(domain, box_size=new_box, inv_box_size=1.0 / new_box)
+        new_domain = replace(domain, box_size=new_box, inv_box_size=1.0 / new_box)
+        matrix, contraction = domain.frame_map(scale)
+        collider = system.collider.carry_frame(
+            domain.search_geometry_snapshot(),
+            new_domain.search_geometry_snapshot(),
+            matrix,
+            domain.anchor,
+            contraction,
         )
+        new_system = replace(system, domain=new_domain, collider=collider)
         _, new_system = advance_history(state, system, new_state, new_system)
         return new_state, new_system
 

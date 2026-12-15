@@ -1817,6 +1817,7 @@ def _build_one_cache(
         metric_snapshot=metric,
         physical_cutoff_snapshot=cutoff,
         skin_snapshot=col.skin,
+        skin_budget=col.skin,
         facet_id_snapshot=facet_id,
         invalidated=jnp.zeros_like(col.invalidated),
     )
@@ -1910,12 +1911,50 @@ def _rebuild_selected_vmap(
 
 
 def _skin_left(col: Any, cutoff: Any) -> Any:
-    """Skin that a change of reach since the last build has not spent.
+    """Skin that carried deformations and a change of reach have not spent.
 
     A change of reach spends skin as travel does. A flexible facet changes its
     reach at each step, so an exact comparison would build at each step.
     """
-    return col.skin - jnp.abs(cutoff - col.physical_cutoff_snapshot)
+    return col.skin_budget - jnp.abs(cutoff - col.physical_cutoff_snapshot)
+
+
+def carry_frame(
+    col: Any,
+    previous: Any,
+    current: Any,
+    matrix: Any,
+    anchor: Any,
+    contraction: Any,
+) -> Any:
+    """Carry the build positions and geometry snapshot through a linear map.
+
+    The list holds every pair whose separation ``d`` at the build positions,
+    through any periodic image, is within its reach plus the skin budget
+    ``b``. ``matrix`` takes the build positions about ``anchor`` and every
+    image vector of the ``previous`` geometry to the ``current`` one, so each
+    such separation becomes ``matrix @ d``, no shorter than ``contraction *
+    |d|``. An unlisted pair of reach ``c`` then stays farther than
+    ``contraction * (c + b)``, which leaves the budget
+    ``b - (1 - contraction) * (c + b)``; a map that shortens nothing leaves it
+    unchanged. Travel is afterwards measured from the carried positions in
+    the current geometry, so particles that the domain moved by the same map
+    have spent no skin by it.
+
+    The cache is carried only while its snapshot is the ``previous``
+    geometry. Otherwise it is returned unchanged and the next validity check
+    sees the geometry change.
+    """
+    carried = jnp.all(previous == col.metric_snapshot)
+    shrink = jnp.maximum(1.0 - contraction, 0.0)
+    budget = col.skin_budget - shrink * (col.physical_cutoff_snapshot + col.skin_budget)
+    moved = anchor + (col.old_pos - anchor) @ matrix.T
+    return replace(
+        col,
+        old_pos=jnp.where(carried, moved, col.old_pos),
+        metric_snapshot=jnp.where(carried, current, col.metric_snapshot),
+        skin_budget=jnp.where(carried, budget, col.skin_budget),
+    )
 
 
 @dataclass(frozen=True, slots=True)

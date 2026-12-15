@@ -144,6 +144,24 @@ class LeesEdwardsDomain(PeriodicDomain):
             )
         )
 
+    def frame_map(self, scale: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """Return the linear map of a per-axis box rescale and its contraction.
+
+        The image vector across the gradient boundary is ``L_beta * (e_beta +
+        gamma * e_alpha)``. At fixed strain it follows the box only under the
+        map ``diag(scale) + gamma * (scale_beta - scale_alpha) * e_alpha
+        e_beta^T``, which is the plain rescale when the two axes scale alike.
+        """
+        a, b = self.alpha, self.beta
+        shear = self.gamma * (scale[b] - scale[a])
+        matrix = jnp.diag(scale).at[a, b].add(shear)
+        # Smallest singular value of the upper-triangular (alpha, beta) block,
+        # with the discriminant written as a sum of squares.
+        sa2, sb2, sh2 = scale[a] ** 2, scale[b] ** 2, shear**2
+        gap = jnp.sqrt((sa2 - sb2) ** 2 + sh2 * (sh2 + 2.0 * (sa2 + sb2)))
+        block = jnp.sqrt(jnp.maximum(0.5 * (sa2 + sb2 + sh2 - gap), 0.0))
+        return matrix, jnp.minimum(block, jnp.min(scale))
+
     def search_geometry_drift(
         self, previous: jax.Array, old_pos: jax.Array
     ) -> jax.Array:
@@ -276,9 +294,20 @@ class LeesEdwardsDomain(PeriodicDomain):
         sheared_state = replace(
             state, pos_c=state.pos_c.at[..., domain.alpha].add(affine_shift)
         )
-        sheared_system = replace(
-            system, domain=replace(domain, gamma=domain.gamma + dgamma)
+        sheared_domain = replace(domain, gamma=domain.gamma + dgamma)
+        # A simple shear takes the image vectors of one strain to the next and
+        # shortens a vector by at most its smallest singular value.
+        matrix = jnp.eye(state.pos_c.shape[-1], dtype=state.pos_c.dtype)
+        matrix = matrix.at[domain.alpha, domain.beta].add(dgamma)
+        contraction = jnp.sqrt(1.0 + 0.25 * dgamma**2) - 0.5 * jnp.abs(dgamma)
+        collider = system.collider.carry_frame(
+            domain.search_geometry_snapshot(),
+            sheared_domain.search_geometry_snapshot(),
+            matrix,
+            domain.anchor,
+            contraction,
         )
+        sheared_system = replace(system, domain=sheared_domain, collider=collider)
         _, sheared_system = advance_history(
             state, system, sheared_state, sheared_system
         )
