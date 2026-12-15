@@ -187,6 +187,7 @@ RotationIntegrator.register("")(RotationIntegrator)
 
 from .direct_euler import DirectEuler
 from .langevin import Langevin
+from .langevin_npt import LangevinNPT
 from .spiral import Spiral
 from .velocity_verlet import VelocityVerlet
 from .velocity_verlet_rescaling import VelocityVerletRescaling
@@ -196,6 +197,7 @@ __all__ = [
     "DirectEuler",
     "Integrator",
     "Langevin",
+    "LangevinNPT",
     "LinearIntegrator",
     "free_mask",
     "RotationIntegrator",

@@ -69,7 +69,7 @@ COMPONENTS = {
     ),
     "linear_integrator": (
         LinearIntegrator,
-        ["", "euler", "verlet", "langevin", "verletrescaling"],
+        ["", "euler", "verlet", "langevin", "langevinnpt", "verletrescaling"],
     ),
     "rotation_integrator": (RotationIntegrator, ["", "spiral", "verletspiral"]),
     "bonded_force_model": (
@@ -187,6 +187,12 @@ def configured_system(family, name):
         if name == "langevin":
             options[family + "_kw"] = dict(
                 gamma=jnp.array(0.2), k_B=jnp.array(1.0), temperature=jnp.array(0.7)
+            )
+        if name == "langevinnpt":
+            options["domain_type"] = "periodic"
+            options["domain_kw"] = {"box_size": jnp.array([4.0, 4.5, 5.0])}
+            options[family + "_kw"] = dict(
+                temperature=0.7, pressure=0.5, gamma=0.2, tau_p=2.0, compressibility=1.5
             )
         if name == "verletrescaling":
             options[family + "_kw"] = dict(

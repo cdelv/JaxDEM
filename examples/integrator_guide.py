@@ -57,6 +57,9 @@ import jaxdem as jdem
 #    * - ``"langevin"``
 #      - :py:class:`~jaxdem.integrators.langevin.Langevin`
 #      - Stochastic drag + thermal noise (``gamma``, ``temperature``, ``k_B``).
+#    * - ``"langevin_npt"``
+#      - :py:class:`~jaxdem.integrators.langevin_npt.LangevinNPT`
+#      - Langevin thermostat with an isotropic barostat for periodic boxes (``temperature``, ``pressure``, ``gamma``, ``tau_p``, ``compressibility``, ``k_B``, ``group_id``).
 #    * - ``"verlet_rescaling"``
 #      - :py:class:`~jaxdem.integrators.velocity_verlet_rescaling.VelocityVerletRescaling`
 #      - Velocity Verlet with kinetic-temperature rescaling (``temperature``, ``k_B``, ``rescale_every``, ``can_rotate``).
