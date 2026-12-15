@@ -196,7 +196,7 @@ def test_gradient_only_minimizer_accepts_custom_force(law):
     assert int(steps) == 0
     k = float(system.mat_table.young_eff[0, 0])
     np.testing.assert_allclose(final.force, [[-0.5 * k, 0], [0.5 * k, 0]])
-    np.testing.assert_allclose(energy, 0.5 * k * 0.5**2 / state.N)
+    np.testing.assert_allclose(energy, 0.5 * k * 0.5**2)
 
 
 def test_custom_force_target_fallback_does_not_require_capability():

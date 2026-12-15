@@ -433,6 +433,4 @@ def minimize_at_pressure(
             # AD objectives need not have evaluated physical forces.
             state, system = _evaluate_readonly_forces(state, system)
     info = diagnostics(state, system, params, grads, value, pressure)
-    return MinimizationResult(
-        state, system, steps, energy / max(state.N, 1), info.reason, info
-    )
+    return MinimizationResult(state, system, steps, energy, info.reason, info)

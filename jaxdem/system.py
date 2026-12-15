@@ -1059,7 +1059,7 @@ class System:
         """Relax until both free-body residual norms meet tolerance.
 
         Returns an iterable four-value result with ``reason`` and ``info``
-        diagnostics. Energy is reported per constituent sphere for the physical
+        diagnostics. Energy is the total potential energy for the physical
         objective. History-dependent force laws require a force-based
         optimizer, and their pair history advances along the optimizer path.
         Residuals are mechanical forces and torques for force-based relaxation,

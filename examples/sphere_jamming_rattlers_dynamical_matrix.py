@@ -68,8 +68,8 @@ system = jdem.System.create(
 result = jam_bisection(
     state,
     system,
-    pe_tol=1e-8,
-    pe_band_factor=4.0,
+    tol=1e-8 * state.N,
+    band_factor=4.0,
     n_jamming_steps=80,
     packing_fraction_increment=0.04,
     packing_fraction_tolerance=1e-4,
@@ -83,7 +83,7 @@ if not bool(result.converged):
 state, system = result.jammed_state, result.jammed_system
 print(
     f"Jammed phi_J = {float(result.packing_fraction):.6f}, "
-    f"E/N = {float(result.potential_energy):.3e}, trials = {int(result.steps)}"
+    f"E/N = {float(result.value) / state.N:.3e}, trials = {int(result.steps)}"
 )
 
 # %%

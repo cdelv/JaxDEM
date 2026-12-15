@@ -86,7 +86,7 @@ if not bool(jnp.all(min_res.converged)):
     raise RuntimeError(f"Minimization failed: reason={min_res.reason}")
 
 print("Initial PE / disk  :", np.asarray(initial_pe))
-print("Minimized PE / disk:", np.asarray(min_res.energy))
+print("Minimized PE / disk:", np.asarray(min_res.energy) / n_disks)
 print("Max force residual :", np.asarray(min_res.info.force_max))
 print("FIRE steps         :", np.asarray(min_res.steps))
 
@@ -98,13 +98,13 @@ print("FIRE steps         :", np.asarray(min_res.steps))
 # ``packing_fraction_tolerance``. Both the jammed upper state and the unjammed
 # lower bracket state are returned on the result object:
 
-pe_tol = 1e-8
+tol = 1e-8 * n_disks  # total energy
 jam_res = jax.vmap(
     lambda st, sys: jdem.utils.jamming.jam_bisection(
         st,
         sys,
-        pe_tol=pe_tol,
-        pe_band_factor=4.0,
+        tol=tol,
+        band_factor=4.0,
         n_jamming_steps=80,
         packing_fraction_increment=0.04,
         packing_fraction_tolerance=1e-4,
@@ -122,7 +122,7 @@ unjammed_phi = jax.vmap(jdem.utils.packing_utils.compute_packing_fraction)(
 )
 print("Unjammed bracket phi:", np.round(np.asarray(unjammed_phi), 4))
 print("Jammed bracket phi  :", np.round(np.asarray(jam_res.packing_fraction), 4))
-print("Jammed PE / disk    :", np.asarray(jam_res.potential_energy))
+print("Jammed PE / disk    :", np.asarray(jam_res.value) / n_disks)
 print("Bisection trials    :", np.asarray(jam_res.steps))
 
 # Slice replica 0 out of the batched pytrees for ParaView visualization.
@@ -147,11 +147,11 @@ fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.6), layout="constrained")
 axes[0].semilogy(replicas, np.asarray(initial_pe), "o-", label="Initial random")
 axes[0].semilogy(
     replicas,
-    np.maximum(np.asarray(min_res.energy), 1e-16),
+    np.maximum(np.asarray(min_res.energy) / n_disks, 1e-16),
     "s-",
     label="After FIRE (floor 1e-16)",
 )
-axes[0].semilogy(replicas, np.asarray(jam_res.potential_energy), "^-", label="At jamming")
+axes[0].semilogy(replicas, np.asarray(jam_res.value) / n_disks, "^-", label="At jamming")
 axes[0].set(xlabel="Replica seed", ylabel="PE per disk", title="Energy across preparation stages")
 axes[0].set_xticks(replicas)
 axes[0].legend(fontsize="small")

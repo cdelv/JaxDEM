@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Part of the JaxDEM project - https://github.com/cdelv/JaxDEM
-"""Search for equilibrated packings at an energy threshold.
+"""Search for equilibrated packings at a jamming threshold.
 
 The drivers change the box size and minimize each trial configuration before
-classifying it. They return particle states, packing fraction, energy per
-constituent sphere, and optional convergence diagnostics.
+classifying it by its total potential energy, contact pressure, or total or
+mean fractional overlap. They return particle states, packing fraction, the value
+of that criterion, and optional convergence diagnostics.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import IntEnum
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, overload
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args, overload
 
 from ..minimizers.routines import (
     COLLIDER_OVERFLOW,
@@ -25,6 +26,7 @@ from ..minimizers.routines import (
     NONFINITE,
     MinimizeInfo,
 )
+from .contacts import compute_forces_and_virial, compute_fractional_overlap
 from .packing_utils import (
     _host_body_grouping,
     _scale_to_packing_fraction_grouped,
@@ -34,6 +36,9 @@ from .packing_utils import (
 if TYPE_CHECKING:
     from ..state import State
     from ..system import System
+
+
+Criterion = Literal["energy", "pressure", "total_overlap", "mean_overlap"]
 
 
 class JamReason(IntEnum):
@@ -58,7 +63,7 @@ class JamResult:
     Attributes
     ----------
     unjammed_state : State
-        Most recent equilibrated state below the driver's energy
+        Most recent equilibrated state at or below the driver's
         threshold. Defaults to the input state if no such trial was found.
     unjammed_system : System
         System associated with ``unjammed_state``.
@@ -70,9 +75,10 @@ class JamResult:
     packing_fraction : jax.Array
         Particle volume divided by box volume for the accepted state.
         NaN if the search failed.
-    potential_energy : jax.Array
-        Potential energy divided by the number of constituent spheres for
-        the accepted state. NaN if the search failed.
+    value : jax.Array
+        Value of the search criterion for the accepted state: total potential
+        energy, contact pressure, or fractional overlap. NaN if the
+        search failed.
 
     Notes
     -----
@@ -88,7 +94,7 @@ class JamResult:
     jammed_state: State
     jammed_system: System
     packing_fraction: jax.Array
-    potential_energy: jax.Array
+    value: jax.Array
     reason: jax.Array
     info: JammingInfo
 
@@ -115,7 +121,7 @@ class JamResult:
         yield self.jammed_state
         yield self.jammed_system
         yield self.packing_fraction
-        yield self.potential_energy
+        yield self.value
 
     def __len__(self) -> int:
         return 6
@@ -135,9 +141,8 @@ class JammingInfo(NamedTuple):
         Integer search status:
 
         * 0: accepted a mechanically equilibrated packing.
-        * 1: the initial trial exceeded the energy threshold.
-        * 2: minimization failed, or the trial energy was nonfinite or
-          negative.
+        * 1: the initial trial exceeded the threshold.
+        * 2: minimization failed, or the criterion was nonfinite or negative.
         * 3: reached the maximum number of jamming steps.
         * 4: refinement stopped outside the target band because the next
           trial coordinate was numerically unchanged.
@@ -193,24 +198,57 @@ def _jam_reason(
     )
 
 
+def _measure(
+    criterion: Criterion,
+    state: State,
+    system: System,
+    energy: jax.Array,
+    group_id: jax.Array,
+) -> jax.Array:
+    """Value of the search criterion for a minimized trial of given energy."""
+    if criterion == "pressure":
+        _, _, virial = compute_forces_and_virial(
+            state,
+            system,
+            group_id=group_id,
+            trace_only=True,
+            advance_history=False,
+            quasistatic=True,
+        )
+        # Round-off can leave an unjammed packing slightly below zero.
+        return jnp.maximum(virial / (state.dim * jnp.prod(system.domain.box_size)), 0.0)
+    if criterion == "energy":
+        return energy
+    mean = criterion == "mean_overlap"
+    return compute_fractional_overlap(state, system, mean=mean)[2]
+
+
+def _check_criterion(criterion: str, band_factor: float) -> None:
+    if criterion not in get_args(Criterion):
+        raise ValueError(f"criterion must be one of {get_args(Criterion)}")
+    if not math.isfinite(band_factor) or band_factor <= 1.0:
+        raise ValueError("band_factor must be finite and greater than one")
+
+
 def _bisect_jamming(
     state: State,
     system: System,
     relax: Callable[..., tuple[Any, ...]],
     scale: Callable[..., tuple[State, System]],
     *,
-    pe_tol: float,
-    pe_band_factor: float,
+    tol: float,
+    band_factor: float,
+    criterion: Criterion,
     n_jamming_steps: int,
     packing_fraction_tolerance: float,
     packing_fraction_increment: float,
     verbose: bool,
 ) -> tuple[tuple[Any, ...], tuple[Any, ...], jax.Array, jax.Array, JammingInfo]:
-    """Bisect an energy threshold while retaining each equilibrated bound.
+    """Bisect a threshold while retaining each equilibrated bound.
 
-    Each trial is relaxed and classified by energy only if its minimization
-    converged and its energy is finite and nonnegative. Energies at or below
-    ``pe_tol`` update the lower bound on packing fraction; higher energies
+    Each trial is relaxed and classified only if its minimization converged
+    and its criterion value is finite and nonnegative. Values at or below
+    ``tol`` update the lower bound on packing fraction; higher values
     update the upper bound. Before an upper bound exists, increase packing fraction
     by ``packing_fraction_increment``. Once both bounds exist, use their
     midpoint. Each trial is scaled from the stored state at the lower bound.
@@ -221,15 +259,17 @@ def _bisect_jamming(
         Initial particle state and simulation system.
     relax : callable
         ``relax(state, system)`` returns
-        ``(state, system, steps, energy, MinimizeInfo)``. Energy
-        must be normalized per constituent sphere.
+        ``(state, system, steps, value, MinimizeInfo)``, with ``value`` the
+        search criterion of the relaxed trial.
     scale : callable
         ``scale(state, system, packing_fraction)`` returns the state and
         system rescaled to the requested packing fraction.
-    pe_tol : float
-        Energy threshold separating the lower and upper bounds.
-    pe_band_factor : float
-        Maximum accepted upper-bound energy as a multiple of ``pe_tol``.
+    tol : float
+        Threshold separating the lower and upper bounds.
+    band_factor : float
+        Maximum accepted upper-bound value as a multiple of ``tol``.
+    criterion : str
+        Name of the criterion, for printing.
     n_jamming_steps : int
         Maximum number of calls to ``relax``.
     packing_fraction_tolerance : float
@@ -238,15 +278,15 @@ def _bisect_jamming(
     packing_fraction_increment : float
         Additive step in packing fraction before establishing an upper bound.
     verbose : bool
-        Print the packing fraction, energy, and minimizer steps for each trial.
+        Print the packing fraction, value, and minimizer steps for each trial.
 
     Returns
     -------
     low, high : tuple
         Stored ``(state, system)`` for each bound. An unset bound
         contains the input values.
-    packing_fraction, potential_energy : jax.Array
-        Packing fraction and energy of the accepted upper bound, or NaN
+    packing_fraction, value : jax.Array
+        Packing fraction and criterion value of the accepted upper bound, or NaN
         if the search failed.
     info : JammingInfo
         Search status, minimizer diagnostics, and iteration counts.
@@ -294,28 +334,28 @@ def _bisect_jamming(
             phi,
             lo,
             hi,
-            high_pe,
+            high_value,
             high_info,
             _,
             max_minimization_steps,
         ) = c
-        st, sy, n, pe, info = relax(*trial)
+        st, sy, n, value, info = relax(*trial)
         max_minimization_steps = jnp.maximum(max_minimization_steps, n)
         evaluated = (st, sy)
-        valid = info.converged & jnp.isfinite(pe) & (pe >= 0.0)
-        below = valid & (pe <= pe_tol)
-        above = valid & (pe > pe_tol)
+        valid = info.converged & jnp.isfinite(value) & (value >= 0.0)
+        below = valid & (value <= tol)
+        above = valid & (value > tol)
         initial_high = above & (lo < 0)
         low = jax.lax.cond(below, lambda: evaluated, lambda: low)
         high = jax.lax.cond(above, lambda: evaluated, lambda: high)
         lo = jnp.where(below, phi, lo)
         hi = jnp.where(above, phi, hi)
-        high_pe = jnp.where(above, pe, high_pe)
+        high_value = jnp.where(above, value, high_value)
         high_info = jax.lax.cond(above, lambda: info, lambda: high_info)
         bracketed = (lo > 0) & (hi > 0)
         phi_converged = (hi / lo - 1.0) <= packing_fraction_tolerance
-        energy_converged = high_pe <= pe_band_factor * pe_tol
-        done = valid & bracketed & phi_converged & energy_converged
+        in_band = high_value <= band_factor * tol
+        done = valid & bracketed & phi_converged & in_band
         next_phi = jnp.where(hi > 0, 0.5 * (lo + hi), lo + packing_fraction_increment)
         exhausted = bracketed & ((next_phi == lo) | (next_phi == hi))
         status = jnp.where(
@@ -334,10 +374,10 @@ def _bisect_jamming(
         )
         if verbose:
             jax.debug.print(
-                "Step {i}: phi={phi}, PE/N={pe}, steps={n}",
+                "Step {i}: phi={phi}, " + criterion + "={value}, steps={n}",
                 i=it + 1,
                 phi=phi,
-                pe=pe,
+                value=value,
                 n=n,
             )
         return (
@@ -349,7 +389,7 @@ def _bisect_jamming(
             next_phi,
             lo,
             hi,
-            high_pe,
+            high_value,
             high_info,
             info,
             max_minimization_steps,
@@ -365,7 +405,7 @@ def _bisect_jamming(
         _,
         _lo,
         hi,
-        high_pe,
+        high_value,
         high_info,
         last_info,
         max_minimization_steps,
@@ -384,7 +424,7 @@ def _bisect_jamming(
         low,
         high,
         jnp.where(success, hi, jnp.nan),
-        jnp.where(success, high_pe, jnp.nan),
+        jnp.where(success, high_value, jnp.nan),
         info,
     )
 
@@ -415,13 +455,14 @@ def _minimizer_kwargs(minimizer_kwargs: Mapping[str, Any] | None) -> dict[str, A
 def jam_bisection(
     state: State,
     system: System,
-    pe_tol: float = 1e-16,
+    tol: float,
     n_jamming_steps: int = 10000,
     packing_fraction_tolerance: float = 1e-10,
     packing_fraction_increment: float = 1e-3,
     verbose: bool = True,
     *,
-    pe_band_factor: float = 2.0,
+    criterion: Criterion = "energy",
+    band_factor: float = 2.0,
     minimizer_kwargs: Mapping[str, object] | None = None,
     return_info: Literal[False] = False,
 ) -> JamResult: ...
@@ -431,13 +472,14 @@ def jam_bisection(
 def jam_bisection(
     state: State,
     system: System,
-    pe_tol: float = 1e-16,
+    tol: float,
     n_jamming_steps: int = 10000,
     packing_fraction_tolerance: float = 1e-10,
     packing_fraction_increment: float = 1e-3,
     verbose: bool = True,
     *,
-    pe_band_factor: float = 2.0,
+    criterion: Criterion = "energy",
+    band_factor: float = 2.0,
     minimizer_kwargs: Mapping[str, object] | None = None,
     return_info: Literal[True],
 ) -> tuple[JamResult, JammingInfo]: ...
@@ -447,13 +489,14 @@ def jam_bisection(
 def jam_bisection(
     state: State,
     system: System,
-    pe_tol: float = 1e-16,
+    tol: float,
     n_jamming_steps: int = 10000,
     packing_fraction_tolerance: float = 1e-10,
     packing_fraction_increment: float = 1e-3,
     verbose: bool = True,
     *,
-    pe_band_factor: float = 2.0,
+    criterion: Criterion = "energy",
+    band_factor: float = 2.0,
     minimizer_kwargs: Mapping[str, object] | None = None,
     return_info: bool,
 ) -> JamResult | tuple[JamResult, JammingInfo]: ...
@@ -462,46 +505,46 @@ def jam_bisection(
 def jam_bisection(
     state: State,
     system: System,
-    pe_tol: float = 1e-16,
+    tol: float,
     n_jamming_steps: int = 10000,
     packing_fraction_tolerance: float = 1e-10,
     packing_fraction_increment: float = 1e-3,
     verbose: bool = True,
     *,
-    pe_band_factor: float = 2.0,
+    criterion: Criterion = "energy",
+    band_factor: float = 2.0,
     minimizer_kwargs: Mapping[str, Any] | None = None,
     return_info: bool = False,
 ) -> JamResult | tuple[JamResult, JammingInfo]:
-    """Locate an energy threshold by bisecting packing fraction.
+    """Locate a jamming threshold by bisecting packing fraction.
 
     Minimize each trial with the system's configured minimizer. A trial can
     update a bound only after its maximum net force and torque norms satisfy
-    their tolerances and its energy is finite and nonnegative. Write
-    ``e = E / N``, where ``N`` is the number of constituent spheres. Trials
-    with ``e <= pe_tol`` set the lower bound; trials with ``e > pe_tol`` set
-    the upper bound. The accepted upper bound must additionally satisfy
-    ``e <= pe_band_factor * pe_tol``.
+    their tolerances and its ``criterion`` value ``x`` is finite and
+    nonnegative. Trials with ``x <= tol`` set the lower bound; trials with
+    ``x > tol`` set the upper bound. The accepted upper bound must
+    additionally satisfy ``x <= band_factor * tol``.
 
     Until an upper bound is found, increase packing fraction by
     ``packing_fraction_increment``. Then choose each trial packing fraction
     as the midpoint of the two bounds. Rescale the stored state at the lower
     bound to create each trial, preserving body sizes and box aspect ratio.
     Accept the stored state at the upper bound when
-    ``phi_hi / phi_lo - 1 <= packing_fraction_tolerance`` and its energy is
-    at most ``pe_band_factor * pe_tol``.
+    ``phi_hi / phi_lo - 1 <= packing_fraction_tolerance`` and its value is
+    at most ``band_factor * tol``.
 
     Parameters
     ----------
     state : State
-        Initial particle configuration. Its minimized energy must be at or
-        below ``pe_tol`` to establish the first lower bound.
+        Initial particle configuration. Its minimized value must be at or
+        below ``tol`` to establish the first lower bound.
     system : System
         Domain, interactions, collider, and configured minimizer. The search
         requires a repulsive physical energy and ``system.target_fn=None``.
-    pe_tol : float, optional
-        Threshold for energy per constituent sphere, applied after
-        mechanical equilibration. This classifies an equilibrated trial; it
-        is not a minimizer tolerance.
+    tol : float
+        Threshold on the criterion, applied after mechanical equilibration.
+        This classifies an equilibrated trial; it is not a minimizer
+        tolerance.
     n_jamming_steps : int, optional
         Maximum number of trial minimizations, including the initial trial.
     packing_fraction_tolerance : float, optional
@@ -510,10 +553,18 @@ def jam_bisection(
     packing_fraction_increment : float, optional
         Additive step in packing fraction used before finding an upper bound.
     verbose : bool, optional
-        Print packing fraction, energy, and minimizer steps for each trial.
-    pe_band_factor : float, optional
+        Print packing fraction, value, and minimizer steps for each trial.
+    criterion : {"energy", "pressure", "total_overlap", "mean_overlap"}, optional
+        Quantity compared with ``tol``: the total potential energy, the
+        contact pressure of
+        :func:`compute_contact_pressure <jaxdem.utils.contacts.compute_contact_pressure>`,
+        or the total or mean fractional overlap of
+        :func:`compute_fractional_overlap <jaxdem.utils.contacts.compute_fractional_overlap>`.
+        Energy and total overlap are sums over contacts and grow with system
+        size.
+    band_factor : float, optional
         Multiplier greater than one defining the maximum accepted upper-bound
-        energy. Defaults to 2.
+        value. Defaults to 2.
     minimizer_kwargs : mapping, optional
         Arguments forwarded to :meth:`System.minimize <jaxdem.system.System.minimize>` for every trial.
         Recognized keys are ``max_steps``, ``force_tol``, and ``torque_tol``.
@@ -527,9 +578,9 @@ def jam_bisection(
     -------
     result : JamResult
         The stored lower and upper states and their systems, with the upper
-        bound's packing fraction and energy on success. State and collider
+        bound's packing fraction and value on success. State and collider
         history are retained together. On failure, the stored bounds are
-        returned for inspection, with NaN packing fraction and energy.
+        returned for inspection, with NaN packing fraction and value.
         An unset bound contains the input state and system.
     info : JammingInfo, optional
         Returned when ``return_info=True``. Includes search status, force
@@ -538,25 +589,25 @@ def jam_bisection(
     Raises
     ------
     ValueError
-        If ``system.target_fn`` is set or ``pe_band_factor`` is not finite
-        and greater than one.
+        If ``system.target_fn`` is set, ``criterion`` is unknown, or
+        ``band_factor`` is not finite and greater than one.
 
     Notes
     -----
-    Failed minimization, an initial energy above the threshold, exhaustion of
-    the packing-fraction bracket before the energy band is reached, or
+    Failed minimization, an initial value above the threshold, exhaustion of
+    the packing-fraction bracket before the band is reached, or
     exhaustion of the jamming step budget ends the search with
     ``result.converged=False``. The search supports ``jax.jit`` and
     ``jax.vmap``.
     """
-    if not math.isfinite(pe_band_factor) or pe_band_factor <= 1.0:
-        raise ValueError("pe_band_factor must be finite and greater than one")
+    _check_criterion(criterion, band_factor)
     options = _minimizer_kwargs(minimizer_kwargs)
     return _jam_bisection(
         state,
         system,
-        pe_tol,
-        pe_band_factor,
+        tol,
+        band_factor,
+        criterion,
         n_jamming_steps,
         packing_fraction_tolerance,
         packing_fraction_increment,
@@ -571,6 +622,7 @@ def jam_bisection(
 @partial(
     jax.jit,
     static_argnames=[
+        "criterion",
         "n_jamming_steps",
         "verbose",
         "return_info",
@@ -582,8 +634,9 @@ def jam_bisection(
 def _jam_bisection(
     state: State,
     system: System,
-    pe_tol: float,
-    pe_band_factor: float,
+    tol: float,
+    band_factor: float,
+    criterion: Criterion,
     n_jamming_steps: int,
     packing_fraction_tolerance: float,
     packing_fraction_increment: float,
@@ -611,19 +664,20 @@ def _jam_bisection(
             force_tol=force_tol,
             torque_tol=torque_tol,
         )
-        st, sy, n, pe = result
-        return st, sy, n, pe, result.info
+        st, sy, n, energy = result
+        return st, sy, n, _measure(criterion, st, sy, energy, group_id), result.info
 
     def scale(st: State, sy: System, phi: float) -> tuple[State, System]:
         return _scale_to_packing_fraction_grouped(st, sy, phi, group_id)
 
-    low, high, phi, pe, info = _bisect_jamming(
+    low, high, phi, value, info = _bisect_jamming(
         state,
         system,
         relax,
         scale,
-        pe_tol=pe_tol,
-        pe_band_factor=pe_band_factor,
+        tol=tol,
+        band_factor=band_factor,
+        criterion=criterion,
         n_jamming_steps=n_jamming_steps,
         packing_fraction_tolerance=packing_fraction_tolerance,
         packing_fraction_increment=packing_fraction_increment,
@@ -635,7 +689,7 @@ def _jam_bisection(
         high[0],
         high[1],
         phi,
-        pe,
+        value,
         _jam_reason(info, JamReason.BRACKET_CONVERGED),
         info,
     )
@@ -646,70 +700,75 @@ jam_bisection.clear_cache = _jam_bisection.clear_cache  # type: ignore[attr-defi
 
 
 @overload
-def jam_energy_band(
+def jam_band(
     state: State,
     system: System,
-    pe_tol: float = 1e-16,
-    pe_band_factor: float = 2.0,
+    tol: float,
+    band_factor: float = 2.0,
     packing_fraction_increment: float = 1e-3,
     increment_growth_factor: float = 1.0,
     n_jamming_steps: int = 10_000,
     verbose: bool = True,
     *,
+    criterion: Criterion = "energy",
     minimizer_kwargs: Mapping[str, object] | None = None,
     return_info: Literal[False] = False,
 ) -> JamResult: ...
 
 
 @overload
-def jam_energy_band(
+def jam_band(
     state: State,
     system: System,
-    pe_tol: float = 1e-16,
-    pe_band_factor: float = 2.0,
+    tol: float,
+    band_factor: float = 2.0,
     packing_fraction_increment: float = 1e-3,
     increment_growth_factor: float = 1.0,
     n_jamming_steps: int = 10_000,
     verbose: bool = True,
     *,
+    criterion: Criterion = "energy",
     minimizer_kwargs: Mapping[str, object] | None = None,
     return_info: Literal[True],
 ) -> tuple[JamResult, JammingInfo]: ...
 
 
 @overload
-def jam_energy_band(
+def jam_band(
     state: State,
     system: System,
-    pe_tol: float = 1e-16,
-    pe_band_factor: float = 2.0,
+    tol: float,
+    band_factor: float = 2.0,
     packing_fraction_increment: float = 1e-3,
     increment_growth_factor: float = 1.0,
     n_jamming_steps: int = 10_000,
     verbose: bool = True,
     *,
+    criterion: Criterion = "energy",
     minimizer_kwargs: Mapping[str, object] | None = None,
     return_info: bool,
 ) -> JamResult | tuple[JamResult, JammingInfo]: ...
 
 
-def jam_energy_band(
+def jam_band(
     state: State,
     system: System,
-    pe_tol: float = 1e-16,
-    pe_band_factor: float = 2.0,
+    tol: float,
+    band_factor: float = 2.0,
     packing_fraction_increment: float = 1e-3,
     increment_growth_factor: float = 1.0,
     n_jamming_steps: int = 10_000,
     verbose: bool = True,
     *,
+    criterion: Criterion = "energy",
     minimizer_kwargs: Mapping[str, Any] | None = None,
     return_info: bool = False,
 ) -> JamResult | tuple[JamResult, JammingInfo]:
     """Compress from the last sub-threshold state with rollback on overshoot.
 
-    The target is ``pe_tol < E / N <= pe_band_factor * pe_tol``. Every trial
-    starts from the most recently accepted state with ``E / N <= pe_tol``.
+    The target is ``tol < x <= band_factor * tol`` for the ``criterion``
+    value ``x``. Every trial starts from the most recently accepted state
+    with ``x <= tol``.
     A sub-threshold trial is committed as the new lower state, preserving its
     updated contact history. A trial above the band is discarded, the packing
     fraction increment is halved, and the next trial is regenerated from the
@@ -727,14 +786,14 @@ def jam_energy_band(
     Parameters
     ----------
     state : State
-        Initial particle configuration. Its minimized energy must be at or
-        below ``pe_tol`` to establish the first lower state.
+        Initial particle configuration. Its minimized value must be at or
+        below ``tol`` to establish the first lower state.
     system : System
         Domain, interactions, collider, and configured minimizer. The search
         requires a repulsive physical energy and ``system.target_fn=None``.
-    pe_tol : float, optional
-        Lower edge of the accepted energy-per-sphere band.
-    pe_band_factor : float, optional
+    tol : float
+        Lower edge of the accepted band.
+    band_factor : float, optional
         Multiplier greater than one defining the upper edge of the band.
     packing_fraction_increment : float, optional
         Initial and maximum additive compression step in packing fraction.
@@ -745,8 +804,16 @@ def jam_energy_band(
     n_jamming_steps : int, optional
         Maximum number of trial minimizations, including the initial trial.
     verbose : bool, optional
-        Print packing fraction, step size, energy, and minimizer steps for
+        Print packing fraction, step size, value, and minimizer steps for
         each trial.
+    criterion : {"energy", "pressure", "total_overlap", "mean_overlap"}, optional
+        Quantity compared with ``tol``: the total potential energy, the
+        contact pressure of
+        :func:`compute_contact_pressure <jaxdem.utils.contacts.compute_contact_pressure>`,
+        or the total or mean fractional overlap of
+        :func:`compute_fractional_overlap <jaxdem.utils.contacts.compute_fractional_overlap>`.
+        Energy and total overlap are sums over contacts and grow with system
+        size.
     minimizer_kwargs : mapping, optional
         Arguments forwarded to :meth:`System.minimize <jaxdem.system.System.minimize>` for every trial.
         Recognized keys are ``max_steps``, ``force_tol``, and ``torque_tol``.
@@ -760,7 +827,7 @@ def jam_energy_band(
     result : JamResult
         The final committed sub-threshold state and accepted in-band state,
         each with its system. On failure, the jammed fields contain the last
-        evaluated trial, while packing fraction and energy are NaN.
+        evaluated trial, while packing fraction and value are NaN.
     info : JammingInfo, optional
         Returned when ``return_info=True``.
 
@@ -779,8 +846,7 @@ def jam_energy_band(
     step exhaustion, or exhaustion of the outer step budget returns
     ``result.converged=False``. The search supports ``jax.jit`` and ``jax.vmap``.
     """
-    if not math.isfinite(pe_band_factor) or pe_band_factor <= 1.0:
-        raise ValueError("pe_band_factor must be finite and greater than one")
+    _check_criterion(criterion, band_factor)
     if (
         not math.isfinite(packing_fraction_increment)
         or packing_fraction_increment <= 0.0
@@ -789,11 +855,12 @@ def jam_energy_band(
     if not math.isfinite(increment_growth_factor) or increment_growth_factor < 1.0:
         raise ValueError("increment_growth_factor must be finite and at least one")
     options = _minimizer_kwargs(minimizer_kwargs)
-    return _jam_energy_band(
+    return _jam_band(
         state,
         system,
-        pe_tol,
-        pe_band_factor,
+        tol,
+        band_factor,
+        criterion,
         packing_fraction_increment,
         increment_growth_factor,
         n_jamming_steps,
@@ -808,6 +875,7 @@ def jam_energy_band(
 @partial(
     jax.jit,
     static_argnames=[
+        "criterion",
         "n_jamming_steps",
         "verbose",
         "return_info",
@@ -816,11 +884,12 @@ def jam_energy_band(
         "torque_tol",
     ],
 )
-def _jam_energy_band(
+def _jam_band(
     state: State,
     system: System,
-    pe_tol: float,
-    pe_band_factor: float,
+    tol: float,
+    band_factor: float,
+    criterion: Criterion,
     packing_fraction_increment: float,
     increment_growth_factor: float,
     n_jamming_steps: int,
@@ -831,10 +900,8 @@ def _jam_energy_band(
     return_info: bool,
 ) -> JamResult | tuple[JamResult, JammingInfo]:
     if system.target_fn is not None:
-        raise ValueError(
-            "jam_energy_band requires a repulsive physical energy objective"
-        )
-    pe_hi = pe_band_factor * pe_tol
+        raise ValueError("jam_band requires a repulsive physical energy objective")
+    tol_hi = band_factor * tol
     initial_packing_fraction = compute_packing_fraction(state, system)
     initial_increment = jnp.asarray(packing_fraction_increment, float)
 
@@ -862,7 +929,7 @@ def _jam_energy_band(
         initial_packing_fraction,  # current trial packing fraction
         initial_packing_fraction,  # lower-state packing fraction
         initial_increment,
-        jnp.asarray(jnp.inf),  # last evaluated PE/N
+        jnp.asarray(jnp.inf),  # last evaluated value
         empty_info,
         jnp.asarray(0, dtype=int),
     )
@@ -894,22 +961,23 @@ def _jam_energy_band(
             force_tol=force_tol,
             torque_tol=torque_tol,
         )
-        evaluated_state, evaluated_system, n_steps, pe = relaxation
+        evaluated_state, evaluated_system, n_steps, energy = relaxation
+        value = _measure(criterion, evaluated_state, evaluated_system, energy, group_id)
         min_info = relaxation.info
         max_minimization_steps = jnp.maximum(max_minimization_steps, n_steps)
 
-        valid = min_info.converged & jnp.isfinite(pe) & (pe >= 0.0)
+        valid = min_info.converged & jnp.isfinite(value) & (value >= 0.0)
         retryable_exhaustion = (
             (min_info.status == MAX_STEPS)
             & min_info.finite
-            & jnp.isfinite(pe)
-            & (pe >= 0.0)
+            & jnp.isfinite(value)
+            & (value >= 0.0)
             & (iteration > 0)
             & (trial_phi > low_phi)
         )
-        below = valid & (pe <= pe_tol)
-        accepted = valid & (pe > pe_tol) & (pe <= pe_hi)
-        overcompressed = valid & (pe > pe_hi)
+        below = valid & (value <= tol)
+        accepted = valid & (value > tol) & (value <= tol_hi)
+        overcompressed = valid & (value > tol_hi)
         initial_overcompressed = valid & (iteration == 0) & ~below
         status = jnp.select(
             [retryable_exhaustion, ~valid, initial_overcompressed, accepted],
@@ -951,11 +1019,13 @@ def _jam_energy_band(
 
         if verbose:
             jax.debug.print(
-                "Step {i}: phi={phi}, increment={inc}, PE/N={pe}, steps={n}",
+                "Step {i}: phi={phi}, increment={inc}, "
+                + criterion
+                + "={value}, steps={n}",
                 i=iteration + 1,
                 phi=trial_phi,
                 inc=increment,
-                pe=pe,
+                value=value,
                 n=n_steps,
             )
 
@@ -969,7 +1039,7 @@ def _jam_energy_band(
             carry_phi,
             new_low_phi,
             new_increment,
-            pe,
+            value,
             min_info,
             max_minimization_steps,
         )
@@ -985,7 +1055,7 @@ def _jam_energy_band(
         _,
         _,
         _,
-        final_pe,
+        final_value,
         min_info,
         max_minimization_steps,
     ) = final_carry
@@ -1006,15 +1076,15 @@ def _jam_energy_band(
         packing_fraction=jnp.where(
             success, compute_packing_fraction(final_state, final_system), jnp.nan
         ),
-        potential_energy=jnp.where(success, final_pe, jnp.nan),
+        value=jnp.where(success, final_value, jnp.nan),
         reason=_jam_reason(
             info,
             JamReason.TARGET_REACHED,
-            measurement_finite=jnp.isfinite(final_pe),
+            measurement_finite=jnp.isfinite(final_value),
         ),
         info=info,
     )
     return (result, info) if return_info else result
 
 
-jam_energy_band.clear_cache = _jam_energy_band.clear_cache  # type: ignore[attr-defined]
+jam_band.clear_cache = _jam_band.clear_cache  # type: ignore[attr-defined]

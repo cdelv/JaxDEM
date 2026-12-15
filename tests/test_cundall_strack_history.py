@@ -797,7 +797,7 @@ def test_native_jam_bisections_cundall_strack() -> None:
         state,
         system,
         n_jamming_steps=40,
-        pe_tol=1.0e-8,
+        tol=1.0e-8,
         packing_fraction_increment=0.03,
         packing_fraction_tolerance=1.0e-6,
         minimizer_kwargs={
@@ -809,7 +809,7 @@ def test_native_jam_bisections_cundall_strack() -> None:
     )
 
     assert result.converged
-    assert result.potential_energy > 1.0e-8
+    assert result.value > 1.0e-8
     assert result.info.minimization.converged
 
 

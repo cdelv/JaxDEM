@@ -15,6 +15,7 @@ from .contacts import (
     compute_contact_pressure,
     compute_contact_stress_tensor,
     compute_forces_and_virial,
+    compute_fractional_overlap,
     count_contacts,
     count_sphere_contacts,
     get_contacts,
@@ -43,8 +44,8 @@ from .jamming import (
     JammingInfo,
     JamReason,
     JamResult,
+    jam_band,
     jam_bisection,
-    jam_energy_band,
 )
 from .linalg import cross, cross_3X3D_1X2D, dot, norm, norm2, unit, unit_and_norm
 from .meshes import (
@@ -118,6 +119,7 @@ __all__ = [
     "compute_contact_stress_tensor",
     "compute_energy",
     "compute_forces_and_virial",
+    "compute_fractional_overlap",
     "compute_packing_fraction",
     "compute_particle_volume",
     "compute_potential_energy",
@@ -149,8 +151,8 @@ __all__ = [
     "get_group_contacts",
     "get_rattler_ids",
     "grid_state",
+    "jam_band",
     "jam_bisection",
-    "jam_energy_band",
     "lidar_2d",
     "lidar_3d",
     "load",

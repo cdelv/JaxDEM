@@ -32,7 +32,7 @@ import math
 import warnings
 from dataclasses import replace
 from functools import cache
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
 
@@ -274,6 +274,71 @@ def _virial_force_type(model_type: type, trace_only: bool) -> type:
     return VirialForce
 
 
+@cache
+def _overlap_force_type(model_type: type, count: bool) -> type:
+    """Subclass of a force law whose pair energy is the fractional overlap.
+
+    With ``count`` the pair energy is one for every overlapping pair.
+    """
+
+    @jax.tree_util.register_dataclass
+    @dataclasses.dataclass(slots=True)
+    class OverlapForce(model_type):  # type: ignore[misc, valid-type]
+        @staticmethod
+        def energy(
+            i: jax.Array,
+            j: jax.Array,
+            pos: jax.Array,
+            state: State,
+            system: System,
+            history: jax.Array,
+        ) -> jax.Array:
+            energy = model_type.energy(i, j, pos, state, system, history)  # type: ignore[attr-defined]
+            distance = norm(system.domain.displacement(pos[i], pos[j], system))
+            overlap = 1.0 - distance / (state.rad[i] + state.rad[j])
+            if count:
+                overlap = jnp.where(overlap > 0, 1.0, 0.0)
+            return jnp.where(energy != 0, jnp.maximum(overlap, 0.0), 0.0)
+
+    return OverlapForce
+
+
+def _as_law(model: object, law_type: type) -> Any:
+    """Instance of a force-law subclass with the fields of ``model``."""
+    return law_type(
+        **{f.name: getattr(model, f.name) for f in dataclasses.fields(model)}  # type: ignore[arg-type]
+    )
+
+
+def compute_fractional_overlap(
+    state: State, system: System, *, mean: bool = False
+) -> tuple[State, System, jax.Array]:
+    """Return the total or mean fractional overlap of the sphere contacts.
+
+    The fractional overlap of a pair is ``1 - rij / (Ri + Rj)``, with ``rij``
+    the distance between sphere centers under the domain's image rule. The
+    total counts each overlapping pair once. ``mean`` divides it by the number
+    of overlapping pairs and is zero when there are none. Pairs that the
+    collider excludes, such as spheres of one clump, and pairs without
+    interaction energy do not count. The measure is meaningful for laws whose
+    contact begins at the sum of radii.
+    """
+    model = system.force_model
+
+    def pair_sum(system: System, count: bool) -> tuple[System, jax.Array]:
+        law = _as_law(model, _overlap_force_type(type(model), count))
+        _, evaluated, total = system.collider.compute_potential_energy(
+            state, replace(system, force_model=law)
+        )
+        return replace(evaluated, force_model=model), total
+
+    system, overlap = pair_sum(system, False)
+    if mean:
+        system, pairs = pair_sum(system, True)
+        overlap = overlap / jnp.maximum(pairs, 1.0)
+    return state, system, overlap
+
+
 def _pair_forces_and_virial(
     state: State,
     system: System,
@@ -294,9 +359,7 @@ def _pair_forces_and_virial(
     if not state.N:
         shape = () if trace_only else (dim, dim)
         return state, system, jnp.zeros(shape, dtype=state.pos_c.dtype)
-    substitute = _virial_force_type(type(model), trace_only)(
-        **{f.name: getattr(model, f.name) for f in dataclasses.fields(model)}
-    )
+    substitute = _as_law(model, _virial_force_type(type(model), trace_only))
     wide = jnp.zeros(
         (*state.torque.shape[:-1], angular + channels), dtype=state.torque.dtype
     )

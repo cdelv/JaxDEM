@@ -13,25 +13,25 @@ from jaxdem.rl.trainers import PPOTrainer, TrajectoryData
 from jaxdem.utils.jamming import (
     JamResult,
     JammingInfo,
+    jam_band,
     jam_bisection,
-    jam_energy_band,
 )
 
 
 def jamming_results(state: State, system: System, return_info: bool) -> None:
-    assert_type(jam_bisection(state, system), JamResult)
-    assert_type(jam_bisection(state, system, return_info=False), JamResult)
+    assert_type(jam_bisection(state, system, 1e-8), JamResult)
+    assert_type(jam_bisection(state, system, 1e-8, return_info=False), JamResult)
     assert_type(
-        jam_bisection(state, system, return_info=True),
+        jam_bisection(state, system, 1e-8, return_info=True),
         tuple[JamResult, JammingInfo],
     )
     assert_type(
-        jam_bisection(state, system, return_info=return_info),
+        jam_bisection(state, system, 1e-8, return_info=return_info),
         JamResult | tuple[JamResult, JammingInfo],
     )
-    assert_type(jam_energy_band(state, system), JamResult)
+    assert_type(jam_band(state, system, 1e-8), JamResult)
     assert_type(
-        jam_energy_band(state, system, return_info=True),
+        jam_band(state, system, 1e-8, return_info=True),
         tuple[JamResult, JammingInfo],
     )
 

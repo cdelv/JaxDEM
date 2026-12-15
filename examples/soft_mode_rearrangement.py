@@ -111,7 +111,7 @@ state, system = initial.state, initial.system
 _, eigenvalues, mode = spectrum(state, system)
 
 strain_values = [float(system.domain.gamma)]
-energies_per_disk = [float(initial.energy)]
+energies_per_disk = [float(initial.energy) / N]
 released_per_disk = [0.0]
 lowest_values = [eigenvalues[:2]]
 overlaps = [0.0]
@@ -131,11 +131,11 @@ for _ in range(MAX_STRAIN_STEPS):
     disp_norm = float(np.linalg.norm(disp))
     overlap = float(abs(prev_mode @ disp.reshape(-1)) / disp_norm)
     _, eigenvalues, mode = spectrum(state, system)
-    energy_drop = energies_per_disk[-1] - float(res.energy)
+    energy_drop = energies_per_disk[-1] - float(res.energy) / N
 
     strain_values.append(float(system.domain.gamma))
-    energies_per_disk.append(float(res.energy))
-    released_per_disk.append(affine_energy / N - float(res.energy))
+    energies_per_disk.append(float(res.energy) / N)
+    released_per_disk.append((affine_energy - float(res.energy)) / N)
     lowest_values.append(eigenvalues[:2])
     overlaps.append(overlap)
     scene_states.append(state)

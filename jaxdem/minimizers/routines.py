@@ -175,8 +175,8 @@ class MinimizationResult:
         Number of optimizer updates performed. The initial objective or force
         evaluation is excluded from this count.
     energy : jax.Array
-        Final potential energy per constituent sphere for the physical
-        objective, or the unnormalized value of a custom ``target_fn``.
+        Final total potential energy for the physical objective, or the value
+        of a custom ``target_fn``.
     reason : jax.Array
         Integer :class:`TerminationReason` code identifying convergence,
         step exhaustion, a nonfinite evaluation, or spatial search overflow.
@@ -502,9 +502,8 @@ def minimize(
     -------
     MinimizationResult
         Final state, system, update count, energy, and convergence diagnostics.
-        Iteration yields ``(state, system, steps, energy)``. Physical energy
-        is reported per constituent sphere; custom target values are
-        unnormalized.
+        Iteration yields ``(state, system, steps, energy)``, where ``energy``
+        is the total potential energy or the value of a custom target.
 
     Raises
     ------
@@ -785,7 +784,5 @@ def minimize(
     elif not mechanical_residuals:
         # AD objectives need not have evaluated physical forces.
         state, system = _evaluate_readonly_forces(state, system)
-    if system.target_fn is None:
-        pe = pe / max(state.N, 1)
     info = diagnostics(state, params, grads, pe, system)
     return MinimizationResult(state, system, steps, pe, info.reason, info)

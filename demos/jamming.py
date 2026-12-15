@@ -50,7 +50,7 @@ system = jdem.System.create(
 )
 t0 = time.time()
 jam = jam_bisection(
-    state, system, pe_tol=1e-8, pe_band_factor=4.0, n_jamming_steps=120,
+    state, system, tol=1e-8 * state.N, band_factor=4.0, n_jamming_steps=120,
     packing_fraction_increment=0.02, packing_fraction_tolerance=1e-5,
     minimizer_kwargs={"max_steps": 200_000, "force_tol": 1e-8, "torque_tol": 1e-8}, verbose=False,
 )
