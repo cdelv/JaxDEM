@@ -305,8 +305,15 @@ class Domain(Factory, ABC):
         domain = system.domain
         new_box = jnp.asarray(box_size, dtype=domain.box_size.dtype)
         scale = new_box / domain.box_size
+        # The map that takes each image vector of the old box to the one of
+        # the new box. It is `diag(scale)`, with one more term for a sheared
+        # box whose two shear axes do not scale alike. Bodies that move by
+        # `diag(scale)` there slip against their images at the sheared
+        # boundary.
+        matrix, contraction = domain.frame_map(scale)
+        move = (matrix - jnp.eye(scale.size, dtype=matrix.dtype)).T
         if group_id is None:
-            offset = (state.pos_c - domain.anchor) * (scale - 1.0)
+            offset = (state.pos_c - domain.anchor) @ move
         else:
             total = jax.ops.segment_sum(state.pos_c, group_id, num_segments=state.N)
             counts = jax.ops.segment_sum(
@@ -315,10 +322,9 @@ class Domain(Factory, ABC):
                 num_segments=state.N,
             )
             com = total / jnp.maximum(counts[:, None], 1.0)
-            offset = ((com - domain.anchor) * (scale - 1.0))[group_id]
+            offset = ((com - domain.anchor) @ move)[group_id]
         new_state = replace(state, pos_c=state.pos_c + offset)
         new_domain = replace(domain, box_size=new_box, inv_box_size=1.0 / new_box)
-        matrix, contraction = domain.frame_map(scale)
         collider = system.collider.carry_frame(
             domain.search_geometry_snapshot(),
             new_domain.search_geometry_snapshot(),

@@ -229,6 +229,13 @@ class LeesEdwardsDomain(PeriodicDomain):
         **kwargs: Any,
     ) -> "LeesEdwardsDomain":
         """Construct a Lees-Edwards domain with validated shear axes."""
+        if kwargs:
+            # A wrong name (`gamma_rate` for `gamma_dot`) must not give a box
+            # with the default value and no message.
+            raise TypeError(
+                "LeesEdwardsDomain.Create got unexpected keyword arguments: "
+                f"{sorted(kwargs)}"
+            )
         alpha = int(alpha)
         beta = int(beta)
         if not 0 <= alpha < dim:
