@@ -25,7 +25,7 @@ For how force models read these properties, see
 # * ``"elasticfrict"`` — ``density``, ``young``, ``poisson``, ``mu``, ``e``
 #   (and optional rolling friction ``mu_r``, default ``0.0``)
 # * ``"cundallstrackparams"`` — direct Cundall--Strack stiffness/damping
-#   coefficients (``density``, ``k_n``, ``k_t``, ``gamma_n``, ``gamma_t``, ``mu``, ``mu_r``)
+#   coefficients (``density``, ``k_n``, ``k_t``, ``b_n``, ``b_t``, ``mu``, ``mu_r``)
 # * ``"lj"`` — ``density``, ``epsilon``
 
 from dataclasses import dataclass

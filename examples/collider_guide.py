@@ -84,7 +84,9 @@ print("Naive forces:\n", state_out.force)
 #   bins particles into a uniform implicit grid and probes neighboring cells.
 # * :py:class:`~jaxdem.colliders.multi_cell_list.DynamicMultiCellList`
 #   (``"multi_cell_list"``) attaches an expandable bounding box to each cell so
-#   a few large particles do not force a huge cell size on small ones.
+#   a few large particles do not force a huge cell size on small ones. Its
+#   default ``cell_size`` is the diameter of the largest sphere, so set
+#   ``cell_size`` near the diameter of the small spheres for such a mix.
 
 state_p = jdem.State.create(
     pos=jnp.array([[1.0, 1.0], [2.5, 1.0], [5.0, 5.0]]),

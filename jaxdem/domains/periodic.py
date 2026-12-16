@@ -39,6 +39,11 @@ class PeriodicDomain(Domain):
     opposite side. The domain computes the displacement vector between
     particles with the minimum image convention.
 
+    The nearest image is the only one that interacts. Each box side must
+    therefore be longer than twice the largest contact distance, which is the
+    sum of two radii for the contact laws. The domain does not check this: in
+    a shorter box a pair that touches two copies of its partner counts one.
+
     ``box_rate`` is the time derivative of ``box_size``. Periodic images of a
     particle move at ``image * box_rate``, which :meth:`relative_velocity <jaxdem.domains.periodic.PeriodicDomain.relative_velocity>`
     subtracts. Time stepping does not advance ``box_size``; set ``box_rate``

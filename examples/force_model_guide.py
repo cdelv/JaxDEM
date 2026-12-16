@@ -33,7 +33,7 @@ evaluated by the collider for every interacting pair. This guide covers:
 #      - Linear overlap repulsion :math:`F = k\delta` (default).
 #    * - ``"dampedspring"``
 #      - :py:class:`~jaxdem.forces.spring.DampedSpringForce`
-#      - ``young_eff``, ``e_eff``
+#      - ``young_eff``, ``e`` (the smaller of the two)
 #      - No
 #      - Linear spring + normal dashpot from restitution ``e``.
 #    * - ``"hertz"``
@@ -58,7 +58,7 @@ evaluated by the collider for every interacting pair. This guide covers:
 #      - Energy-shifted 12--6 LJ with attraction out to ``cutoff_ratio`` :math:`\sigma`.
 #    * - ``"cundallstrack"``
 #      - :py:class:`~jaxdem.forces.cundall_strack.CundallStrackForce`
-#      - ``young``, ``poisson``, ``mu``, ``e`` (or direct coeffs)
+#      - ``young``, ``poisson``, ``mu``, ``mu_r``, ``e`` (or direct coeffs)
 #      - Yes
 #      - Normal spring-dashpot + tangential Coulomb friction & rolling resistance.
 #    * - ``"spherefacetspring"`` / ``"facetfacetspring"``

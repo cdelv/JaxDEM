@@ -68,8 +68,9 @@ class ForceModel(Factory, ABC):
     """
     Tuple of other :class:`ForceModel <jaxdem.forces.ForceModel>` instances that compose this force model.
 
-    Use it to build composite force models, for example a spring force plus a
-    damping force.
+    Only :class:`LawCombiner <jaxdem.forces.law_combiner.LawCombiner>` sums
+    these laws, for example a spring force plus a damping force. Each other
+    law ignores the field.
     """
 
     @property
