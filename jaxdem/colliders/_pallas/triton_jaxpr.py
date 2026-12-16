@@ -44,6 +44,8 @@ class _UnsupportedTritonOp(Exception):
     """Raised during dry-run validation when a jaxpr cannot lower to Triton."""
 
 
+# Each name needs a rule in the Pallas Triton lowering, which the dry run does
+# not run. ``erf`` and ``erfc`` have none (JAX 0.11), so they are not here.
 _ELEMENTWISE_PRIMS: frozenset[str] = frozenset(
     {
         "abs",
@@ -64,8 +66,6 @@ _ELEMENTWISE_PRIMS: frozenset[str] = frozenset(
         "cosh",
         "div",
         "eq",
-        "erf",
-        "erfc",
         "exp",
         "exp2",
         "expm1",
