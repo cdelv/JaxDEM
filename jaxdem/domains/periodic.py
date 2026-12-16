@@ -210,12 +210,25 @@ class PeriodicDomain(Domain):
         that the wrap cuts at a boundary gets a wrong energy and wrong forces.
         A run needs no wrap, the forces use the nearest image.
 
+        When the images move (a ``box_rate``, or the shear rate of a
+        Lees-Edwards box), the copy of a body in the primary box has another
+        velocity than the body. The wrap gives each body the velocity of its
+        copy, so the wrapped state is the same physical state: each pair keeps
+        its relative velocity.
+
         """
         # Wrap by the clump representative (the body center `pos_c`, shared by all
         # members of a clump) rather than per-sphere positions: per-sphere wrapping
         # would give clump members straddling a boundary different shifts and tear
         # the clump apart.
-        state.pos_c = system.domain._shift(state.pos_c, system)
+        pos_c = system.domain._shift(state.pos_c, system)
+        # The old and the new place are one image vector apart. The image rule
+        # of the domain gives the velocity of that image. It is zero when the
+        # images are at rest, and the velocity then stays bit for bit.
+        state.vel = system.domain.relative_velocity(
+            state.pos_c, pos_c, state.vel, 0.0, system
+        )
+        state.pos_c = pos_c
         return state, system
 
 
