@@ -239,7 +239,7 @@ def estimate_neighbor_capacity(
     skin: float | None = None,
     skin_fraction: float | None = None,
     max_steps: int = 1_000_000,
-    force_tol: float = 1e-8,
+    force_tol: float | None = None,
     orientation_samples: int = 3,
     safety_factor: float = 1.2,
     extra_neighbors: int = 2,
@@ -263,7 +263,10 @@ def estimate_neighbor_capacity(
         FIRE update budget for one analogue relaxation. Default: 1,000,000.
     force_tol
         Maximum force norm tolerance in analogue units: the largest bounding
-        radius, sphere mass, and spring stiffness are each one. Default: 1e-8.
+        radius, sphere mass, and spring stiffness are each one. Default: 1e-8
+        in double precision. In single precision the default is 100 machine
+        epsilons (1.2e-5), because the forces of a jammed analogue do not
+        balance better than about 1e-6 there.
     orientation_samples
         Total orientation samples, including the input orientations first.
         Later samples independently rotate each clump. Default: three.
@@ -320,6 +323,11 @@ def estimate_neighbor_capacity(
     packing_fraction = _nonnegative(packing_fraction, "packing_fraction")
     if packing_fraction == 0:
         raise ValueError("packing_fraction must be positive.")
+    if force_tol is None:
+        # Analogue forces are of order one, so their balance stops at a few
+        # rounding errors. 1e-8 is below that floor in single precision: the
+        # relaxation then used all of `max_steps` and raised.
+        force_tol = max(1e-8, 100.0 * float(np.finfo(jnp.result_type(float)).eps))
     force_tol = _nonnegative(force_tol, "force_tol")
     safety_factor = _nonnegative(safety_factor, "safety_factor")
     if safety_factor < 1:
