@@ -253,7 +253,14 @@ class System:
     r"""The global simulation time step :math:`\Delta t`."""
 
     time: jax.Array
-    """Elapsed simulation time."""
+    """Elapsed simulation time.
+
+    Each step adds ``dt`` to this value in the float type of the run. In single
+    precision (the default of JAX) the sum rounds ``dt`` away late in a long
+    run: the time runs at a wrong rate from about 1e7 steps and stops
+    between 1.7e7 and 3.4e7 steps, while ``step_count`` stays exact. For a
+    longer run use double precision, or ``step_count * dt``.
+    """
 
     dim: jax.Array
     """Spatial dimension of the system."""
