@@ -12,7 +12,7 @@ from functools import partial
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Self, cast
 
-from ..utils.linalg import cross_3X3D_1X2D
+from ..utils.linalg import cross, cross_3X3D_1X2D
 from ..utils.quaternion import Quaternion
 from . import Domain, SearchGeometry
 from ._toc import end_velocity, verlet_collision_fraction
@@ -139,6 +139,9 @@ class ReflectDomain(Domain):
         :math:`v_{col} = v + (\alpha - 1) \Delta t\, a`. It then integrates
         the post-impulse velocity change over the remaining
         :math:`(1 - \alpha) \Delta t` to correct positions and orientations.
+        A change of orientation keeps the angular momentum
+        :math:`\mathbf{I} \vec{\omega}` of the body, not its angular velocity,
+        because :math:`\mathbf{I}` in the lab frame turns with the body.
         The Euler integrator stores the velocity of the middle of a step. For
         that integrator the method adds half a step of acceleration to get the
         end velocity :math:`v`.
@@ -234,11 +237,6 @@ class ReflectDomain(Domain):
                     state.q.xyz[..., 1],
                     state.q.xyz[..., 2],
                 )
-                px, py, pz = (
-                    state.pos_p[..., 0],
-                    state.pos_p[..., 1],
-                    state.pos_p[..., 2],
-                )
                 i0, i1, i2 = (
                     inv_inertia[..., 0],
                     inv_inertia[..., 1],
@@ -273,7 +271,6 @@ class ReflectDomain(Domain):
                 qz = state.q.xyz[..., 2]
                 c = qw * qw - qz * qz
                 s = 2.0 * qw * qz
-                px, py = state.pos_p[..., 0], state.pos_p[..., 1]
 
                 def rot_denom(lever: jax.Array) -> jax.Array:
                     """`(r x n) . I^-1 (r x n)` for one lever on each wall axis."""
@@ -390,29 +387,20 @@ class ReflectDomain(Domain):
             j_magnitude = -(1.0 + e) * v_rel_dot_n / denom  # (N, D)
             j_magnitude *= weight * closing_mask
 
-            def kick(j: jax.Array) -> tuple[jax.Array, jax.Array]:
-                """Change of velocity of each body for impulses `j` at its members."""
+            def kick(
+                j: jax.Array, q: Quaternion, lever: jax.Array
+            ) -> tuple[jax.Array, jax.Array]:
+                """Change of velocity of each body for impulses `j` at its members.
+
+                `q` is the orientation of the bodies and `lever` the position
+                of each member from its center of mass, in the lab frame.
+                """
                 dv_particle = j * inv_mass[..., None]
                 if state.dim == 2:
-                    jx, jy = j[..., 0], j[..., 1]
-                    jbx = c * jx + s * jy
-                    jby = -s * jx + c * jy
-                    d_omega_lab = (px * jby - py * jbx)[..., None] * inv_inertia
+                    d_omega_lab = cross(lever, j) * inv_inertia
                 else:
-                    jx, jy, jz = j[..., 0], j[..., 1], j[..., 2]
-                    jbx = r00 * jx + r10 * jy + r20 * jz
-                    jby = r01 * jx + r11 * jy + r21 * jz
-                    jbz = r02 * jx + r12 * jy + r22 * jz
-                    dbx = (py * jbz - pz * jby) * i0
-                    dby = (pz * jbx - px * jbz) * i1
-                    dbz = (px * jby - py * jbx) * i2
-                    d_omega_lab = jnp.stack(
-                        (
-                            r00 * dbx + r01 * dby + r02 * dbz,
-                            r10 * dbx + r11 * dby + r12 * dbz,
-                            r20 * dbx + r21 * dby + r22 * dbz,
-                        ),
-                        axis=-1,
+                    d_omega_lab = q.rotate(
+                        q, inv_inertia * q.rotate_back(q, cross(lever, j))
                     )
                 update = jnp.concatenate((dv_particle, d_omega_lab), axis=-1)
                 if is_clumped:
@@ -422,22 +410,36 @@ class ReflectDomain(Domain):
                 update = jnp.where(state.fixed[..., None], 0.0, update)
                 return update[..., : state.dim], update[..., state.dim :]
 
-            def turned(q: Quaternion, theta: jax.Array) -> Quaternion:
+            def turned(
+                q: Quaternion, theta: jax.Array, ang_vel: jax.Array
+            ) -> tuple[Quaternion, jax.Array]:
+                """Turn each body by `theta` and keep its angular momentum.
+
+                The inertia in the lab frame turns with the body. The same
+                angular velocity after the turn is thus a different angular
+                momentum, and a body that lies on a wall gets a spin.
+                """
                 if state.dim == 2:
                     zero = jnp.zeros_like(theta)
                     theta = jnp.concatenate([zero, zero, theta], axis=-1)
-                return Quaternion.unit(Quaternion.from_small_rotvec(theta) @ q)
+                q_new = Quaternion.unit(Quaternion.from_small_rotvec(theta) @ q)
+                if state.dim == 3:
+                    momentum = q.rotate(q, state.inertia * q.rotate_back(q, ang_vel))
+                    ang_vel = q_new.rotate(
+                        q_new, inv_inertia * q_new.rotate_back(q_new, momentum)
+                    )
+                return q_new, ang_vel
 
-            dv_flat, d_omega_net_flat = kick(j_magnitude)
+            dv_flat, d_omega_net_flat = kick(j_magnitude, state.q, pos_p_lab)
             vel_out = state.vel + dv_flat
-            ang_vel_out = state.ang_vel + d_omega_net_flat
             dt_remaining = (1.0 - alpha_clump_flat) * system.dt
             # ponytail: the rotation uses the earliest wall of the body. It is
             # exact for spheres (no wall torque); weight each axis' torque by its
             # own remaining time if clumps in corners need more accuracy.
-            q_out = turned(
+            q_out, ang_vel_out = turned(
                 state.q,
                 d_omega_net_flat * jnp.max(dt_remaining, axis=-1, keepdims=True),
+                state.ang_vel + d_omega_net_flat,
             )
             pos_c_out = state.pos_c + dv_flat * dt_remaining
 
@@ -456,12 +458,11 @@ class ReflectDomain(Domain):
             again = active_mask * closing_mask * (left > 0.0)
             share, mean, denom = one_contact(again * (e < 1.0))
             stop = share * wall_sign / denom
-            dv_rest, d_omega_rest = kick(-mean(approach) * stop)
-            move, turn = kick(mean(left) * stop)
+            dv_rest, d_omega_rest = kick(-mean(approach) * stop, q_out, lever)
+            move, turn = kick(mean(left) * stop, q_out, lever)
             vel_out = vel_out + dv_rest
-            ang_vel_out = ang_vel_out + d_omega_rest
             pos_c_out = pos_c_out + move
-            q_out = turned(q_out, turn)
+            q_out, ang_vel_out = turned(q_out, turn, ang_vel_out + d_omega_rest)
             return vel_out, ang_vel_out, q_out, pos_c_out
 
         state.vel, state.ang_vel, state.q, state.pos_c = jax.lax.cond(
