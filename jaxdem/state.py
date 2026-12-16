@@ -2271,8 +2271,10 @@ class State:
             computes the clump inertia and orientation. If False, the mesh is flexible.
         filled : bool, default True
             If True, the mesh represents a filled solid polyhedron/polygon: a closed mesh
-            with consistently oriented faces. If False, it represents a hollow boundary
-            shell with its mass on the mesh, whatever the thickness.
+            whose faces all point outward (in 2D, the segments of a polygon in
+            counter-clockwise order). Faces that point inward give a negative volume.
+            If False, it represents a hollow boundary shell with its mass on the mesh,
+            whatever the thickness.
         safety_factor : float, default 1.0
             Factor that scales `_rad` to enlarge the broad-phase detection box.
         """
