@@ -215,7 +215,7 @@ def quasistatic_compress_to_packing_fraction(
     force_tol, torque_tol
         Absolute force and torque tolerances for mechanical relaxation.
     max_n_min_steps_per_outer
-        FIRE iterations allowed per minimization (per outer step).
+        Minimizer steps allowed per minimization (per outer step).
     max_n_outer_steps
         Hard cap on outer iterations (safety net).
     progress
@@ -227,8 +227,9 @@ def quasistatic_compress_to_packing_fraction(
     CompressionResult
         Inspect ``reason`` and ``minimizer_reason`` before accepting a packing.
         Failure returns the last accepted state/system. Four-value unpacking
-        remains available. ``final_phi`` is ``compute_packing_fraction(state, system)`` at
-        exit. ``final_pe`` is the PE after the last minimization.
+        remains available. ``packing_fraction`` is
+        ``compute_packing_fraction(state, system)`` at exit. ``energy`` is the
+        PE after the last minimization.
     """
     import math
 

@@ -817,8 +817,10 @@ def get_rattler_ids(
 ) -> tuple[State, System, jax.Array, jax.Array]:
     """Return rattler and non-rattler node IDs at ``level`` by iterative pruning.
 
-    Nodes with fewer than ``zc`` sphere contacts to other surviving nodes are
-    removed, followed by the nodes left under-coordinated by those removals.
+    Nodes with fewer than ``max(zc, 1)`` sphere contacts to other surviving
+    nodes are removed, followed by the nodes left under-coordinated by those
+    removals. A fixed sphere is a node like any other: with too few contacts
+    it is a rattler, and the free spheres that only it holds follow.
 
     At the sphere level a node has ``dim`` translational degrees of freedom
     and only force-bearing contacts count. At the clump and body levels a node
