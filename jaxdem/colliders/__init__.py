@@ -422,6 +422,9 @@ def refresh_collider(
     Supply ``force_model`` when growing nonempty history so new slots use its
     initializer. Changing particle count with nonempty history, shrinking its
     capacity, or changing particle identities requires ``reset_history=True``.
+    The all-pairs collider (``"naive"``) is the exception: when the particle
+    count changes and it gets a ``force_model``, it starts its whole history
+    again from the initializer of that model, with no error.
     See :meth:`Collider.refresh <jaxdem.colliders.Collider.refresh>`.
 
     Example
