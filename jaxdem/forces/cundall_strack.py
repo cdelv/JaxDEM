@@ -289,7 +289,11 @@ def _contact_response_with_coefficients(
         kt[..., None] > 0.0, -(Ft + gamma_t[..., None] * vt_vec) / safe_kt, 0.0
     )
     sliding = Ft_norm > Ft_max
-    mobilized = is_contact & (Ft_norm > 0.0) & (Ft_norm >= Ft_max)
+    # A pass that does not advance the history reads a spring that the return
+    # map put on the Coulomb surface, so the two sides agree to rounding only.
+    eps = jnp.finfo(Ft_max.dtype).eps  # type: ignore[no-untyped-call]
+    on_surface = Ft_max * (1.0 - 64.0 * eps)
+    mobilized = is_contact & (Ft_norm > 0.0) & (Ft_norm >= on_surface)
     xi_next = jnp.where(sliding[..., None], xi_returned, xi_trial)
     next_history = jnp.concatenate([xi_next, n], axis=-1)
     next_history = jnp.where(is_contact[..., None], next_history, 0.0)
