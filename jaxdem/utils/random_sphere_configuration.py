@@ -216,8 +216,9 @@ def minimize_sphere_configuration(
     pos
         Particle centers in **absolute** coordinates (same frame as the final
         box anchored at the origin). Shape ``(N, dim)`` or ``(S, N, dim)``.
-        A periodic domain wraps positions outside the computed box during
-        minimization.
+        The minimization does not wrap the positions into a periodic box, so
+        a returned center can be outside ``[0, box)``. The forces use the
+        nearest image.
     phi
         Target packing fraction. Scalar or 1D sequence of length ``S``.
     dim
