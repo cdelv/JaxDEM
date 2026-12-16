@@ -656,6 +656,24 @@ class BaseCheckpointManager:
             options=options,
         )
 
+    def _save(self, step: int, **items: Any) -> None:
+        """Save ``items`` at ``step``, and warn when the step is too old.
+
+        Orbax writes nothing for a step that does not exceed the latest step
+        in the directory, and says so only in its return value. A step that
+        ``save_every`` excludes is skipped with no message.
+        """
+        if self.checkpointer.save(step, args=ocp.args.Composite(**items)):
+            return
+        latest = self.checkpointer.latest_step()
+        if latest is not None and latest >= step:
+            warnings.warn(
+                f"The checkpoint of step {step} was not saved: {self.directory} "
+                f"holds step {latest}, and a step is saved only when it is "
+                "above the latest saved step.",
+                stacklevel=4,
+            )
+
     def _init_loader_manager(self) -> None:
         """Build a read-only checkpoint manager. Shared by the loaders."""
         self.directory = Path(self.directory).resolve()
@@ -753,6 +771,14 @@ class CheckpointWriter(BaseCheckpointManager):
     def save(self, state: State, system: System) -> None:
         """Save a checkpoint of the given state and system at the current step.
 
+        The step of the checkpoint is ``system.step_count``. The writer skips
+        a step that does not exceed the latest step in the directory, and
+        warns: a second save at one step count (as after a minimization,
+        which does not advance the step count) is not written, and neither is
+        a save of a new run in a directory that holds a later step (see
+        ``clean``). A step that ``save_every`` excludes is skipped with no
+        message.
+
         Parameters
         ----------
         state : State
@@ -761,10 +787,7 @@ class CheckpointWriter(BaseCheckpointManager):
             The current system configuration.
 
         """
-        self.checkpointer.save(
-            int(system.step_count),
-            args=ocp.args.Composite(**_state_system_args(state, system)),
-        )
+        self._save(int(system.step_count), **_state_system_args(state, system))
 
 
 @dataclass(slots=True)
@@ -846,7 +869,9 @@ class CheckpointModelWriter(BaseCheckpointManager):
 
         Stores ``model_state`` and JSON metadata. ``model.metadata`` must
         contain JSON-serializable fields. The writer adds ``model_type``
-        to the metadata.
+        to the metadata. The writer skips a step that does not exceed the
+        latest step in the directory, and warns. A step that ``save_every``
+        excludes is skipped with no message.
         """
         from flax import nnx
 
@@ -854,12 +879,10 @@ class CheckpointModelWriter(BaseCheckpointManager):
         model_metadata["model_type"] = model.type_name
 
         _graphdef, state = nnx.split(model)
-        self.checkpointer.save(
+        self._save(
             int(step),
-            args=ocp.args.Composite(
-                model_state=ocp.args.StandardSave(_checkpoint_tree(state)),
-                model_metadata=ocp.args.JsonSave(model_metadata),
-            ),
+            model_state=ocp.args.StandardSave(_checkpoint_tree(state)),
+            model_metadata=ocp.args.JsonSave(model_metadata),
         )
 
 
