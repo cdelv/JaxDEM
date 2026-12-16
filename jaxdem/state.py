@@ -836,7 +836,9 @@ class State:
             Expected shape: `(..., N)`.
         inertia : jax.typing.ArrayLike or None, optional
             Moments of inertia in the principal axes frame. If `None`, defaults to
-            solid disks (2D) or spheres (3D).
+            solid disks (2D) or spheres (3D). A particle with a radius of zero
+            gets ``mass * INERTIA_REGULARIZATION``, because a body that moves
+            needs a positive inertia.
             Expected shape: `(..., N, 1)` in 2D or `(..., N, 3)` in 3D.
         clump_id : jax.typing.ArrayLike or None, optional
             Unique identifiers for clumps. If `None`, defaults to
@@ -1249,7 +1251,12 @@ class State:
             )
 
         coeff = 0.5 if dim == 2 else 0.4
-        inertia_scalar = coeff * mass * rad**2
+        sphere_inertia = coeff * mass * rad**2
+        # A point (radius zero) has no sphere inertia, and the rotation
+        # integrators divide by the inertia: it gets the floor of a facet.
+        inertia_scalar = jnp.where(
+            sphere_inertia > 0, sphere_inertia, mass * INERTIA_REGULARIZATION
+        )
         inertia = (
             inertia_scalar[..., None] * jnp.ones_like(ang_vel, dtype=float)
             if inertia is None
