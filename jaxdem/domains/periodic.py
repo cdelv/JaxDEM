@@ -202,6 +202,14 @@ class PeriodicDomain(Domain):
             The updated `State` object with wrapped particle positions, and the
             `System` object.
 
+        Notes
+        -----
+        A clump is wrapped as one body. The vertices of a deformable particle
+        are wrapped one at a time, and the bonded forces use plain differences
+        of positions. Do not wrap a state that holds deformable particles: one
+        that the wrap cuts at a boundary gets a wrong energy and wrong forces.
+        A run needs no wrap, the forces use the nearest image.
+
         """
         # Wrap by the clump representative (the body center `pos_c`, shared by all
         # members of a clump) rather than per-sphere positions: per-sphere wrapping
