@@ -1,0 +1,16 @@
+jaxdem.utils.particle\_creation
+===============================
+
+.. automodule:: jaxdem.utils.particle_creation
+
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+   
+      create_dp_container
+      create_ga_state
+      create_sphere_state
+      distribute_bodies
+      ga_surface_mask
+   

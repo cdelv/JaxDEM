@@ -1,0 +1,15 @@
+jaxdem.analysis.kernels
+=======================
+
+.. automodule:: jaxdem.analysis.kernels
+
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+   
+      isf
+      msd
+      overlap
+      unwrap_angles
+   

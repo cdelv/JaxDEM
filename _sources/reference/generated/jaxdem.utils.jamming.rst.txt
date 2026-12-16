@@ -1,0 +1,21 @@
+jaxdem.utils.jamming
+====================
+
+.. automodule:: jaxdem.utils.jamming
+
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+   
+      jam_band
+      jam_bisection
+   
+   .. rubric:: Classes
+
+   .. autosummary::
+   
+      JamReason
+      JamResult
+      JammingInfo
+   

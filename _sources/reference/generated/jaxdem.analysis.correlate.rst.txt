@@ -1,0 +1,6 @@
+jaxdem.analysis.correlate
+=========================
+
+.. currentmodule:: jaxdem.analysis
+
+.. autofunction:: correlate

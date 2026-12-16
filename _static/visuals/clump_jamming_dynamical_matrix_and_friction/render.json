@@ -1,0 +1,381 @@
+{
+  "title": "Clump jamming dynamical matrix and friction",
+  "renderer": "ParaView",
+  "paraview_version": "6.2.0",
+  "manifest": "/tmp/jaxdem-media-clump_jamming_dynamical_matrix_and_friction-eybt7hix/scene.json",
+  "size": [
+    960,
+    600
+  ],
+  "camera": "xy",
+  "bounds": [
+    0.0016434252029284835,
+    8.498849868774414,
+    -0.4139688014984131,
+    3.0936851501464844,
+    -0.30000001192092896,
+    0.30000001192092896
+  ],
+  "poster_time": 0.0,
+  "time_label": "t",
+  "native_times": [
+    0.0
+  ],
+  "animation_times": [],
+  "fps": 8,
+  "end_hold_frames": 0,
+  "end_hold_seconds": 0.0,
+  "encoded_frame_count": 0,
+  "series": [
+    {
+      "path": "/tmp/jaxdem-media-clump_jamming_dynamical_matrix_and_friction-eybt7hix/vtk/group_00/batch_00000000_domain.pvd",
+      "kind": "domain",
+      "native_times": [
+        0.0
+      ],
+      "source_points": 24,
+      "source_cells": 6,
+      "point_arrays": [
+        "Normals",
+        "TCoords"
+      ],
+      "representation": {
+        "offset": [
+          0.07351993399312792,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 24,
+      "geometry_cells": 6
+    },
+    {
+      "path": "/tmp/jaxdem-media-clump_jamming_dynamical_matrix_and_friction-eybt7hix/vtk/group_00/batch_00000000_spheres.pvd",
+      "kind": "particles",
+      "native_times": [
+        0.0
+      ],
+      "source_points": 28,
+      "source_cells": 0,
+      "point_arrays": [
+        "pos_c",
+        "pos_p",
+        "vel",
+        "force",
+        "ang_vel",
+        "torque",
+        "rad",
+        "volume",
+        "mass",
+        "inertia",
+        "clump_id",
+        "bond_id",
+        "mat_id",
+        "species_id",
+        "fixed",
+        "facet_id",
+        "facet_vertices",
+        "q.xyz",
+        "q.w"
+      ],
+      "representation": {
+        "color_by": "rad",
+        "color": [
+          0.12,
+          0.48,
+          0.72
+        ],
+        "offset": [
+          0.07351993399312792,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 9464,
+      "geometry_cells": 18816
+    },
+    {
+      "path": "/tmp/jaxdem-media-clump_jamming_dynamical_matrix_and_friction-eybt7hix/vtk/group_01/batch_00000000_domain.pvd",
+      "kind": "domain",
+      "native_times": [
+        0.0
+      ],
+      "source_points": 24,
+      "source_cells": 6,
+      "point_arrays": [
+        "Normals",
+        "TCoords"
+      ],
+      "representation": {
+        "offset": [
+          4.878146346439799,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 24,
+      "geometry_cells": 6
+    },
+    {
+      "path": "/tmp/jaxdem-media-clump_jamming_dynamical_matrix_and_friction-eybt7hix/vtk/group_01/batch_00000000_spheres.pvd",
+      "kind": "particles",
+      "native_times": [
+        0.0
+      ],
+      "source_points": 28,
+      "source_cells": 0,
+      "point_arrays": [
+        "pos_c",
+        "pos_p",
+        "vel",
+        "force",
+        "ang_vel",
+        "torque",
+        "rad",
+        "volume",
+        "mass",
+        "inertia",
+        "clump_id",
+        "bond_id",
+        "mat_id",
+        "species_id",
+        "fixed",
+        "facet_id",
+        "facet_vertices",
+        "q.xyz",
+        "q.w"
+      ],
+      "representation": {
+        "color_by": "rad",
+        "color": [
+          0.88,
+          0.46,
+          0.12
+        ],
+        "offset": [
+          4.878146346439799,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 9464,
+      "geometry_cells": 18816
+    }
+  ],
+  "outputs": {
+    "scene.png": 137431
+  },
+  "example": "clump_jamming_dynamical_matrix_and_friction.py",
+  "example_sha256": "32cb1784c82fc47771c11d5ea7097c0a9a5a30d1337068492ecf15c23cf4f7d9",
+  "library_revision": "7f5b645e933fac9cafba8716ed7b7cd36f359191",
+  "library_sha256": "71a0ec3a56ffa108e393ecd7194b7c4f2f8cf0a8fdcc05379d394c63e9003420",
+  "media_seconds": 3.92,
+  "simulation": {
+    "slug": "clump_jamming_dynamical_matrix_and_friction",
+    "source": "Current example State/System snapshots via VTKWriter; derived diagnostics via native VTK",
+    "groups": [
+      {
+        "label": "Before rattler removal",
+        "source_frames": 1,
+        "exported_frames": 1,
+        "selected_indices": [
+          0
+        ],
+        "particle_rows": [
+          28
+        ],
+        "source_step_counts": [
+          0
+        ],
+        "source_times": [
+          0.0
+        ],
+        "collection_times": [
+          0.0
+        ],
+        "offset": [
+          0.07351993399312792,
+          0.0,
+          0.0
+        ],
+        "geometry_only_system": false
+      },
+      {
+        "label": "After rattler removal",
+        "source_frames": 1,
+        "exported_frames": 1,
+        "selected_indices": [
+          0
+        ],
+        "particle_rows": [
+          28
+        ],
+        "source_step_counts": [
+          0
+        ],
+        "source_times": [
+          0.0
+        ],
+        "collection_times": [
+          0.0
+        ],
+        "offset": [
+          4.878146346439799,
+          0.0,
+          0.0
+        ],
+        "geometry_only_system": false
+      }
+    ],
+    "geometry": [
+      {
+        "label": "Before rattler removal",
+        "kind": "domain",
+        "path": "/tmp/jaxdem-media-clump_jamming_dynamical_matrix_and_friction-eybt7hix/vtk/group_00/batch_00000000_domain.pvd",
+        "point_arrays": [
+          "Normals",
+          "TCoords"
+        ],
+        "frames": [
+          {
+            "time": 0.0,
+            "points": 24,
+            "cells": 6,
+            "bounds": [
+              0.0,
+              3.0846314430236816,
+              0.0,
+              3.0846314430236816,
+              0.0,
+              0.0
+            ],
+            "bytes": 3054,
+            "physical_summary": {}
+          }
+        ]
+      },
+      {
+        "label": "Before rattler removal",
+        "kind": "particles",
+        "path": "/tmp/jaxdem-media-clump_jamming_dynamical_matrix_and_friction-eybt7hix/vtk/group_00/batch_00000000_spheres.pvd",
+        "point_arrays": [
+          "pos_c",
+          "pos_p",
+          "vel",
+          "force",
+          "ang_vel",
+          "torque",
+          "rad",
+          "volume",
+          "mass",
+          "inertia",
+          "clump_id",
+          "bond_id",
+          "mat_id",
+          "species_id",
+          "fixed",
+          "facet_id",
+          "facet_vertices",
+          "q.xyz",
+          "q.w"
+        ],
+        "frames": [
+          {
+            "time": 0.0,
+            "points": 28,
+            "cells": 0,
+            "bounds": [
+              0.22648006600687207,
+              3.322346537119696,
+              -0.11561223788097474,
+              2.7953286485695488,
+              0.0,
+              0.0
+            ],
+            "bytes": 7838,
+            "physical_summary": {
+              "radius_min": 0.3,
+              "radius_max": 0.3,
+              "speed_max": 0.0,
+              "force_norm_max": 8.617114175964819e-08
+            }
+          }
+        ]
+      },
+      {
+        "label": "After rattler removal",
+        "kind": "domain",
+        "path": "/tmp/jaxdem-media-clump_jamming_dynamical_matrix_and_friction-eybt7hix/vtk/group_01/batch_00000000_domain.pvd",
+        "point_arrays": [
+          "Normals",
+          "TCoords"
+        ],
+        "frames": [
+          {
+            "time": 0.0,
+            "points": 24,
+            "cells": 6,
+            "bounds": [
+              0.0,
+              3.0846314430236816,
+              0.0,
+              3.0846314430236816,
+              0.0,
+              0.0
+            ],
+            "bytes": 3054,
+            "physical_summary": {}
+          }
+        ]
+      },
+      {
+        "label": "After rattler removal",
+        "kind": "particles",
+        "path": "/tmp/jaxdem-media-clump_jamming_dynamical_matrix_and_friction-eybt7hix/vtk/group_01/batch_00000000_spheres.pvd",
+        "point_arrays": [
+          "pos_c",
+          "pos_p",
+          "vel",
+          "force",
+          "ang_vel",
+          "torque",
+          "rad",
+          "volume",
+          "mass",
+          "inertia",
+          "clump_id",
+          "bond_id",
+          "mat_id",
+          "species_id",
+          "fixed",
+          "facet_id",
+          "facet_vertices",
+          "q.xyz",
+          "q.w"
+        ],
+        "frames": [
+          {
+            "time": 0.0,
+            "points": 28,
+            "cells": 0,
+            "bounds": [
+              0.22648006600687207,
+              3.322346537119696,
+              -0.11561223788097474,
+              2.7953286485695488,
+              0.0,
+              0.0
+            ],
+            "bytes": 7838,
+            "physical_summary": {
+              "radius_min": 0.3,
+              "radius_max": 0.3,
+              "speed_max": 0.0,
+              "force_norm_max": 8.617114175964819e-08
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

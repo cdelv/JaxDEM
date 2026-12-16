@@ -1,0 +1,12 @@
+jaxdem.minimizers.pressure
+==========================
+
+.. automodule:: jaxdem.minimizers.pressure
+
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+   
+      minimize_at_pressure
+   

@@ -1,0 +1,12 @@
+jaxdem.integrators.langevin\_npt
+================================
+
+.. automodule:: jaxdem.integrators.langevin_npt
+
+   
+   .. rubric:: Classes
+
+   .. autosummary::
+   
+      LangevinNPT
+   

@@ -1,0 +1,1050 @@
+
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="./" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>JaxDEM &#8212; JaxDEM 0.1.0</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="_static/styles/theme.css?digest=90905a2f556bf617f1a9" rel="stylesheet" />
+<link href="_static/styles/pydata-sphinx-theme.css?digest=90905a2f556bf617f1a9" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="_static/sg_gallery.css?v=fd6457a4" />
+    <link rel="stylesheet" type="text/css" href="_static/sg_gallery-binder.css?v=f4aeca0c" />
+    <link rel="stylesheet" type="text/css" href="_static/sg_gallery-dataframe.css?v=2082cf3c" />
+    <link rel="stylesheet" type="text/css" href="_static/sg_gallery-rendered-html.css?v=1277b6f3" />
+    <link rel="stylesheet" type="text/css" href="_static/custom.css?v=2348f6dd" />
+  
+  <!-- So that users can add custom icons -->
+  <script defer src="_static/scripts/fontawesome.js?digest=90905a2f556bf617f1a9"></script>
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=90905a2f556bf617f1a9" />
+<link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=90905a2f556bf617f1a9" />
+
+    <script src="_static/documentation_options.js?v=38b66d78"></script>
+    <script src="_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="_static/sg-tags.js?v=d80f6fa4"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'index';</script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="User guide" href="user_guide/index.html" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="" />
+  
+    
+    <script src="_static/searchtools.js"></script>
+    <script src="_static/language_data.js"></script>
+    <script src="searchindex.js"></script>
+  
+  </head>
+  <body data-default-mode="">
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search the docs ..."
+         aria-label="Search the docs ..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-3 navbar-header-items__start">
+    
+      <div class="navbar-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="#">
+  
+  
+  
+  
+  
+  
+    <p class="title logo__title">JaxDEM 0.1.0</p>
+  
+</a></div>
+    
+  </div>
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    <div class="me-auto navbar-header-items__center">
+      
+        <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="user_guide/index.html">
+    User guide
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="examples/index.html">
+    Examples
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="contribution_guide/index.html">
+    Contribution Guide
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="reference/api.html">
+    API reference
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="benchmarks/index.html">
+    Benchmarks
+  </a>
+</li>
+
+  </ul>
+</nav></div>
+      
+    </div>
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button class="btn btn-sm pst-navbar-icon search-button search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass fa-lg"></i>
+</button>
+        </div>
+      
+      
+        <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/cdelv/JaxDEM" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fab fa-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+</ul></div>
+      
+        <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button class="btn btn-sm pst-navbar-icon search-button search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass fa-lg"></i>
+</button>
+    </div>
+  
+
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+        
+      
+      <dialog id="pst-primary-sidebar-modal"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+      <div class="sidebar-header-items__center">
+        
+          
+          
+            <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="user_guide/index.html">
+    User guide
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="examples/index.html">
+    Examples
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="contribution_guide/index.html">
+    Contribution Guide
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="reference/api.html">
+    API reference
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="benchmarks/index.html">
+    Benchmarks
+  </a>
+</li>
+
+  </ul>
+</nav></div>
+          
+        
+      </div>
+    
+    
+    
+      <div class="sidebar-header-items__end">
+        
+          <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/cdelv/JaxDEM" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fab fa-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+</ul></div>
+        
+          <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg fa-fw" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg fa-fw" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg fa-fw" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg fa-fw me-1"></i>System Settings</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg fa-fw me-1"></i>Light</button></li>
+    <li><button class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg fa-fw me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+        
+      </div>
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item"><div class="sidebar-header-item">
+   <strong class="sidebar-brand">JaxDEM</strong>
+</div>
+
+<nav class="bd-links"><ul class="list-unstyled">
+
+  <li class="bd-links__link">
+    <a href="user_guide/index.html">User&nbsp;guide</a>
+  </li>
+
+  <li class="bd-links__link">
+    <a href="examples/index.html">Examples</a>
+  </li>
+
+  <li class="bd-links__link">
+    <a href="contribution_guide/index.html">Contribution&nbsp;guide</a>
+  </li>
+
+  <li class="bd-links__link">
+    <a href="reference/api.html">API&nbsp;reference</a>
+  </li>
+
+</ul></nav>
+
+<hr class="sidebar-separator"></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+      <div class="sidebar-primary-item"><nav class="sidebar-indices-items" aria-labelledby="pst-indices-navigation-heading-2">
+  <p id="pst-indices-navigation-heading-2" class="sidebar-indices-items__title" role="heading" aria-level="1">Indices</p>
+  <ul class="indices-link">
+        <li class="toctree-l1">
+          <a class="reference internal"
+             href="genindex.html"
+             accesskey="I">General Index</a>
+        </li>
+        <li class="toctree-l1">
+          <a class="reference internal" href="py-modindex.html">Python Module Index</a>
+        </li>
+  </ul>
+</nav></div>
+      <div class="sidebar-primary-item">
+<div id="ethical-ad-placement"
+      class="flat"
+      data-ea-publisher="readthedocs"
+      data-ea-type="readthedocs-sidebar"
+      data-ea-manual="true">
+</div></div>
+  </div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none"></div>
+              
+              
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section id="jaxdem">
+<h1>JaxDEM<a class="headerlink" href="#jaxdem" title="Link to this heading">#</a></h1>
+<p align="center">
+  <a href="https://cdelv.github.io/JaxDEM"><img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/hero.webp" width="100%" alt="The word JaxDEM, built from 150,000 grains, falls and becomes a pile"></a>
+  <br>
+  <sub>The title is a simulation: 152,908 frictional grains, 13,500 time steps, 14 seconds, 221 million particle-steps per second.</sub>
+</p>
+<div class="github-only" align="center">
+  <a href="https://pypi.org/project/JaxDEM/"><img src="https://img.shields.io/pypi/v/JaxDEM?style=flat-square" alt="PyPI version"></a>
+  <a href="https://github.com/cdelv/JaxDEM/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/python-3.12%2B-blue?style=flat-square" alt="Python 3.12 or newer"></a>
+  <a href="https://cdelv.github.io/JaxDEM"><img src="https://img.shields.io/badge/docs-cdelv.github.io-blue?style=flat-square" alt="Documentation"></a>
+  <a href="https://github.com/cdelv/JaxDEM/actions/workflows/docs.yml"><img src="https://img.shields.io/github/actions/workflow/status/cdelv/JaxDEM/docs.yml?branch=main&label=docs%20build&style=flat-square" alt="Documentation build status"></a>
+  <a href="https://github.com/cdelv/JaxDEM/blob/main/LICENSE"><img src="https://img.shields.io/github/license/cdelv/JaxDEM?style=flat-square" alt="License"></a>
+</div>
+<p>JaxDEM is a discrete element method (DEM) library written in <a class="reference external" href="https://docs.jax.dev/en/latest/">JAX</a>. DEM models a granular material, such as sand, powder, pills or rock, as a set of separate particles. Each particle obeys Newton’s laws, and each contact between two particles gives a force. The behavior of the bulk comes from those contacts.</p>
+<p>The same loop does molecular dynamics (MD). Replace the contact law with an MD force law like Lennard-Jones or WCA potential and add a thermostat, and the particles are atoms or colloids. The <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/temperature_density_control.html">temperature and density example</a> shows the thermostat, and the <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/force_model_guide.html">force model guide</a> compares the two force laws.</p>
+<p>A particle in JaxDEM is one of four kinds, in 2D or 3D:</p>
+<ul class="simple">
+<li><p>A <strong>sphere</strong> is the basic particle. In 2D it is a disk.</p></li>
+<li><p>A <strong>clump</strong> is a rigid body made of particles that cannot move against each other. The clump moves and turns as one body.</p></li>
+<li><p>A <strong>deformable particle</strong> is a body that changes its shape. Its surface is a mesh of nodes. Springs between the nodes resist stretch, hinges resist bending, and it could conserve its volume. A cloth, a sheet of paper, a cell and a soft capsule are deformable particles.</p></li>
+<li><p>A <strong>mesh</strong> is a surface made of flat triangles, or of line segments in 2D. Use it for a wall or a body with flat faces and sharp edges, such as the glass of an hourglass. A sphere touches the face, the edge or the corner of a triangle. A closed mesh is also a rigid body: a polyhedron, or with a larger thickness a polyhedron with round edges (a spheropolyhedron).</p></li>
+</ul>
+<p>JaxDEM runs on every backend that JAX supports: CPU, GPU and TPU. We tune and measure JaxDEM on NVIDIA GPUs with CUDA. JaxDEM also runs on a TPU, but we did not optimize it for that hardware, so do not expect the same performance there. AMD and Metal backeds were not tested rigurosly either.</p>
+<section id="gallery">
+<h2>Gallery<a class="headerlink" href="#gallery" title="Link to this heading">#</a></h2>
+<p>Each animation is a JaxDEM simulation. The line below each one gives the size of the run and its run time and thruput (N*steps/time [s]). The Timings section at the end has the details of the machine. The script for each animation is in <a class="reference external" href="https://github.com/cdelv/JaxDEM/tree/main/demos"><code class="docutils literal notranslate"><span class="pre">demos</span></code></a>.</p>
+<table class="readme-gallery">
+<tr>
+<td colspan="6">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/landslide.webp" width="100%" alt="A block of 1.2 million grains slides down a slope and flows around pillars">
+<br>
+<b>Landslide.</b> A block of 1,157,760 frictional grains goes down a 16° slope and flows around 14 pillars. The stripes show how the layers mix. 
+<br>
+<sub>1,157,760 grains · 79,842 fixed spheres · 33,300 time steps
+<br>
+<b>3&nbsp;min&nbsp;36&nbsp;s</b> · 194 million particle-steps/s</sub>
+</td>
+</tr>
+<tr>
+<td colspan="3" width="50%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/rover.webp" width="100%" alt="A six-wheel rover drives over ripples and rocks of loose grains and leaves two ruts">
+<br>
+<b>Rover.</b> A six-wheel rover with the mass and the wheel size of Curiosity drives over ripples and rocks in the gravity of Mars. The ground is one million loose grains. Motors turn the wheels, and the friction between the wheels and the grains moves it forward. The rover is nine clumps that springs hold together: a chassis, two bogies and six wheels.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/clump_guide.html">Clump guide</a>
+<br>
+<sub>1,008,272 grains · 82,053 rover, rock and floor spheres · 92,000 time steps
+<br>
+<b>9&nbsp;min&nbsp;41&nbsp;s</b> · 186 million particle-steps/s</sub>
+</td>
+<td colspan="3" width="50%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/gripper.webp" width="100%" alt="Animation in five steps: a bag of grains comes down on a white marble on a tee, a pump jams the grains, the bag lifts the marble, carries it to a second tee, and lets go. The bag is drawn cut open, so the striped layers show how the grains flow and then lock">
+<br>
+<b>Jamming gripper.</b> A latex bag of coffee grains below a steel cup moves a glass marble from one tee to the next (<a href="https://doi.org/10.1073/pnas.1003250107">Brown et al., 2010</a>). The cup presses the loose bag on the marble. A pump takes the air out, the grains jam, and the bag becomes a solid that squeezes the marble. Friction carries the marble: the simulation has no air, so there is no suction and no bond. The pump is a pressure of 20 kPa on the membrane. The bag is one deformable particle, and the marble is one clump.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/deformable_particle_guide.html">Deformable particle guide</a>
+<br>
+<sub>67,022 grains · 12,962 membrane nodes · 36,859 table, cup and marble spheres · 928,000 time steps
+<br>
+<b>14&nbsp;min&nbsp;31&nbsp;s</b> · 125 million particle-steps/s</sub>
+</td>
+</tr>
+<tr>
+<td colspan="3" width="50%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/cloth.webp" width="100%" alt="A gingham silk cloth falls on a ball and hangs from it in folds">
+<br>
+<b>Cloth.</b> A sheet of silk, 1.2 m wide, falls on a ball and hangs in folds. The sheet is one deformable particle: a mesh of 75,776 nodes. Springs along the edges resist stretch, and hinges between the triangles resist bending. The weight, the bending rigidity and the shear rigidity of a light silk set the stiffness of the mesh. The sheet also collides with itself, so one fold cannot go through another fold. The ball is one clump of 52,237 spheres.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/deformable_particle_guide.html">Deformable particle guide</a>
+<br>
+<sub>75,776 cloth nodes · 52,237 ball spheres · 30,000 time steps
+<br>
+<b>39&nbsp;s</b> · 115 million particle-steps/s</sub>
+</td>
+<td colspan="3" width="50%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/polyhedra.webp" width="100%" alt="One thousand polyhedra fall into a glass tray and pile up: sharp ones on the left, rounded ones on the right">
+<br>
+<b>Polyhedra.</b> One thousand rigid bodies fall into a tray: the five Platonic solids, with sharp edges on the left and round edges on the right. Each body is one triangle mesh with a thickness. The contact surface is the set of points at that distance from the mesh, so a small thickness gives a polyhedron and a large thickness gives a spheropolyhedron.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/facets_guide.html">Facets guide</a>
+<br>
+<sub>1,000 bodies · 16,000 triangles · 66,000 time steps
+<br>
+<b>2&nbsp;min&nbsp;1&nbsp;s</b> · 30 million particle-steps/s</sub>
+</td>
+</tr>
+<tr>
+<td colspan="3" width="50%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/hourglass.webp" width="100%" alt="Sand runs through an hourglass, and then the hourglass turns over">
+<br>
+<b>Hourglass.</b> Sand flows through a neck that is 10 grains wide. Water flows faster from a full vessel. Sand does not: the grains above the neck hold each other, so the flow rate stays constant. For this reason, an hourglass can measure time. The glass is a triangle mesh, and it turns over when the top bulb is empty.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/facets_guide.html">Facets guide</a>
+<br>
+<sub>53,635 grains · 11,136 triangles · 118,040 time steps
+<br>
+<b>3&nbsp;min&nbsp;37&nbsp;s</b> · 48 million particle-steps/s</sub>
+</td>
+<td colspan="3" width="50%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/slump.webp" width="100%" alt="Three tubes go up: the spheres spread flat, the jacks make a pile, the stars stay as a tower. Below, a close view of a sphere, a jack and a star">
+<br>
+<b>Grain shape.</b> Three tubes hold spheres, short jacks and long stars. Then the tubes go up. Each jack and each star is a clump: one rigid body made of 7 or 19 spheres. The bottom row shows one grain of each shape.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/clump_guide.html">Clump guide</a>
+<br>
+<sub>49,100 grains of 98,900 spheres · 43,056 floor spheres · 96,000 time steps
+<br>
+<b>119&nbsp;s</b> · 139 million particle-steps/s</sub>
+</td>
+</tr>
+<tr>
+<td colspan="2" width="33%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/crumple.webp" width="100%" alt="A sheet of graph paper is pulled into a ball, the ball keeps its creases, and the camera goes around it">
+<br>
+<b>Crumpled paper.</b> A force pulls each part of a sheet of office paper toward its center and then stops. The ball relaxes a little, but the creases stay. The sheet is the cloth model with the stiffness of paper and with plastic hinges: a hinge that stays bent keeps its bend.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/rigid_elastic_viscoplastic_loading.html">Plasticity example</a>
+<br>
+<sub>75,776 nodes · 225,125 hinges · 159,980 time steps
+<br>
+<b>87&nbsp;s</b> · 146 million particle-steps/s</sub>
+</td>
+<td colspan="2" width="33%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/shells.webp" width="100%" alt="One hundred soft shells in a box: a lid presses them against each other and holds them, and they lose their round shape to fill the gaps">
+<br>
+<b>Soft shells.</b> A lid presses 100 soft shells into the bottom of a box and holds them there. Each shell is one deformable particle: a closed mesh of 162 nodes with an energy for its volume, its area, its edge lengths and its bending. Under the lid, the shells lose their round shape and fill the gaps between them.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/deformable_particle_guide.html">Deformable particle guide</a>
+<br>
+<sub>100 shells · 16,200 nodes · 676 lid spheres · 24,000 time steps
+<br>
+<b>60&nbsp;s</b> · 10 million particle-steps/s</sub>
+</td>
+<td colspan="2" width="33%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/jamming.webp" width="100%" alt="A jammed packing of disks with its force network, moving along its softest vibrational mode">
+<br>
+<b>Jamming.</b> A box of 512 jammed disks. The lines are the contact forces. A few force chains carry most of the load. The motion is the softest vibration of the packing, calculated from the Hessian of its energy.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/sphere_jamming_rattlers_dynamical_matrix.html">Jamming example</a>
+<br>
+<sub>512 disks · jamming search and vibrational modes · <b>21&nbsp;s</b></sub>
+</td>
+</tr>
+<tr>
+<td colspan="6">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/emulsion.webp" width="100%" alt="Four boxes of oil and water beads with more soap from left to right: without soap the oil rises into one layer, with soap it stays in drops with a white coat">
+<br>
+<b>Oil, water and soap.</b> Four boxes start from the same mix of oil beads (yellow) and water beads (not drawn, blue). Without soap, the oil joins into one layer. A soap molecule is a head (white) bonded to an oil bead. Oil, water and heads are three species, and each pair of species has its own repulsion. The model is dissipative particle dynamics with the parameters of <a href="https://doi.org/10.1021/la0346346">Rekvig et al. (2003)</a>. Gravity is not to scale.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/force_model_guide.html">Force model guide</a>
+<br>
+<sub>288,768 beads in four boxes · 57,801 time steps
+<br>
+<b>2&nbsp;min&nbsp;48&nbsp;s</b> · 119 million particle-steps/s</sub>
+</td>
+</tr>
+<tr>
+<td colspan="6">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/flocks.webp" width="100%" alt="Four boxes of disks with more noise from left to right: without noise all the disks move in one direction, and with strong noise small groups move in all directions">
+<br>
+<b>Flocks.</b> Each disk moves at a constant speed and turns toward the average direction of its neighbors, with some noise (<a href="https://doi.org/10.1103/PhysRevLett.75.1226">Vicsek et al., 1995</a>). The disks also push each other away. The color is the direction of travel. Without noise, all the disks move in one direction. With more noise, the flock breaks into groups. The four flocks are one batch, and the rule is an integrator that the script defines.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/vicsek_model.html">Vicsek example</a>
+<br>
+<sub>4 flocks of 4,096 disks · 101,080 time steps
+<br>
+<b>23&nbsp;s</b> · 157 million particle-steps/s</sub>
+</td>
+</tr>
+<tr>
+<td colspan="3" width="50%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/cells.webp" width="100%" alt="A crowded sheet of soft cells that crawl, change their neighbors and press each other into polygons">
+</td>
+<td colspan="3" width="50%" valign="top">
+<b>Crawling cells.</b> A sheet of 192 cells covers 95% of a box. Each cell is one deformable particle: a ring of 30 nodes with an energy for its area, its edge lengths and its bending. The rule of the flocks gives each cell a direction, and the color shows its direction of travel. The sheet is crowded, so the cells press each other into polygons and move in groups.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/deformable_particle_guide.html">Deformable particle guide</a>
+<br>
+<sub>192 cells · 5,760 nodes · 43,600 time steps
+<br>
+<b>15&nbsp;s</b> after 11 s of compression · 37 million particle-steps/s</sub>
+</td>
+</tr>
+<tr>
+<td colspan="6">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/glass.webp" width="100%" alt="Three boxes of disks with a higher packing fraction from left to right. The color shows how far each disk has moved: the disks of the first box all move away, and the disks of the last box stay in place for much longer">
+<br>
+<b>Near the glass transition.</b> A liquid of disks of two sizes at three packing fractions. A gray disk is still near its first position, and a red disk has moved by the diameter of a small disk or more. The time is logarithmic. The liquid at 0.79 is about 30 times slower than the liquid at 0.70, and its disks move in groups while their neighbors stay in place. The curves are the self-intermediate scattering functions of eight packing fractions: they go from 1 to 0 as the disks leave their first positions. Each liquid starts from the equilibrated liquid before it, at a lower packing fraction.
+<br>
+<sub>8 copies of 256 disks · 8 packing fractions · 22,563,200 time steps
+<br>
+<b>24&nbsp;min&nbsp;16&nbsp;s</b> · 32 million particle-steps/s</sub>
+</td>
+</tr>
+</table>
+</section>
+<section id="features">
+<h2>Features<a class="headerlink" href="#features" title="Link to this heading">#</a></h2>
+<p>Each row is one part of a simulation. A name in <code class="docutils literal notranslate"><span class="pre">code</span></code> is a key: give it to <code class="docutils literal notranslate"><span class="pre">System.create</span></code> as the type of that part, and the other parts of the script stay the same. The quick start below changes the contact law, the material and the collider in this way.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head text-left"><p>Part</p></th>
+<th class="head text-left"><p>Options</p></th>
+<th class="head text-left"><p>Docs</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td class="text-left"><p>Particles</p></td>
+<td class="text-left"><p>Spheres and disks. Clumps: rigid bodies of particles. For spheres, JaxDEM calculates the mass and the inertia of their union. Deformable particles. Facets: segments and triangles, for walls, for moving meshes, and for rigid polyhedra. A facet has a thickness, so a mesh is also a spheropolyhedron. All in 2D and 3D.</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/state_guide.html">State</a>, <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/clump_guide.html">clumps</a>, <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/deformable_particle_guide.html">deformable particles</a>, <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/facets_guide.html">facets</a></p></td>
+</tr>
+<tr class="row-odd"><td class="text-left"><p>Pair forces</p></td>
+<td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">spring</span></code>, <code class="docutils literal notranslate"><span class="pre">dampedspring</span></code>, <code class="docutils literal notranslate"><span class="pre">hertz</span></code>, <code class="docutils literal notranslate"><span class="pre">cundallstrack</span></code>, <code class="docutils literal notranslate"><span class="pre">lennard_jones</span></code>, <code class="docutils literal notranslate"><span class="pre">wca</span></code>, <code class="docutils literal notranslate"><span class="pre">wca_shifted</span></code>, etc.</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/force_model_guide.html">Force models</a></p></td>
+</tr>
+<tr class="row-even"><td class="text-left"><p>Force composition</p></td>
+<td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">ForceRouter</span></code> gives each pair of species its own law. <code class="docutils literal notranslate"><span class="pre">LawCombiner</span></code> adds two or more laws into one. The two nest.</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/force_model_guide.html#combining-force-models">Combining laws</a></p></td>
+</tr>
+<tr class="row-odd"><td class="text-left"><p>Bonded forces</p></td>
+<td class="text-left"><p>The deformable particle model: area, volume, edge and bending energies, and surface tension. Three plastic variants.</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/deformable_particle_guide.html">Deformable particles</a>, <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/rigid_elastic_viscoplastic_loading.html">plasticity</a></p></td>
+</tr>
+<tr class="row-even"><td class="text-left"><p>Global forces</p></td>
+<td class="text-left"><p>Gravity. A force or a torque on one particle, also at a point of a rigid body. Your own force function, with its energy.</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/force_manager_guide.html">Force manager</a></p></td>
+</tr>
+<tr class="row-odd"><td class="text-left"><p>Materials</p></td>
+<td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">elastic</span></code>, <code class="docutils literal notranslate"><span class="pre">elasticfrict</span></code>, <code class="docutils literal notranslate"><span class="pre">cundallstrackparams</span></code>, <code class="docutils literal notranslate"><span class="pre">lj</span></code>. A <code class="docutils literal notranslate"><span class="pre">MaterialTable</span></code> holds the materials of a simulation. A matchmaker (<code class="docutils literal notranslate"><span class="pre">harmonic</span></code>, <code class="docutils literal notranslate"><span class="pre">linear</span></code>) gives the properties of a contact between two materials.</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/materials_guide.html">Materials</a></p></td>
+</tr>
+<tr class="row-even"><td class="text-left"><p>Colliders</p></td>
+<td class="text-left"><p>Select the collider for the size, the density and the polydispersity of the system: <code class="docutils literal notranslate"><span class="pre">naive</span></code> for small systems, <code class="docutils literal notranslate"><span class="pre">cell_list</span></code> for similar particle sizes, <code class="docutils literal notranslate"><span class="pre">multi_cell_list</span></code> for a wide range of sizes, and <code class="docutils literal notranslate"><span class="pre">neighbor_list</span></code> for large or dense systems, with one of the others as its builder.</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/collider_guide.html">Colliders</a></p></td>
+</tr>
+<tr class="row-odd"><td class="text-left"><p>Domains</p></td>
+<td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">free</span></code>, <code class="docutils literal notranslate"><span class="pre">periodic</span></code>, <code class="docutils literal notranslate"><span class="pre">reflect</span></code> (a box of walls), <code class="docutils literal notranslate"><span class="pre">reflectsphere</span></code>, <code class="docutils literal notranslate"><span class="pre">leesedwards</span></code> (shear)</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/domain_guide.html">Domains</a></p></td>
+</tr>
+<tr class="row-even"><td class="text-left"><p>Integrators</p></td>
+<td class="text-left"><p>Position: <code class="docutils literal notranslate"><span class="pre">verlet</span></code>, <code class="docutils literal notranslate"><span class="pre">euler</span></code>, <code class="docutils literal notranslate"><span class="pre">langevin</span></code>, <code class="docutils literal notranslate"><span class="pre">verlet_rescaling</span></code> (thermostat). Rotation: <code class="docutils literal notranslate"><span class="pre">spiral</span></code>, <code class="docutils literal notranslate"><span class="pre">verletspiral</span></code>.</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/integrator_guide.html">Integrators</a></p></td>
+</tr>
+<tr class="row-odd"><td class="text-left"><p>Minimizers</p></td>
+<td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">fire</span></code>, <code class="docutils literal notranslate"><span class="pre">damped_newtonian</span></code>, <code class="docutils literal notranslate"><span class="pre">conjugate_gradient</span></code>, or any other Optax optimizer</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/integrator_guide.html#energy-minimizers">Minimizers</a></p></td>
+</tr>
+<tr class="row-even"><td class="text-left"><p>Output</p></td>
+<td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">VTKWriter</span></code> and <code class="docutils literal notranslate"><span class="pre">H5Writer</span></code> write in the background, so the simulation does not wait for the disk. Orbax checkpoints of the state and the system.</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/vtk_writer_guide.html">VTK writer</a>, <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/checkpoint_guide.html">checkpoints</a></p></td>
+</tr>
+<tr class="row-odd"><td class="text-left"><p>Analysis</p></td>
+<td class="text-left"><p>Contacts and contact networks, stress tensor, pressure, packing fraction, rattlers, jamming protocols, Hessian and dynamical matrix, time correlations (mean squared displacement, scattering functions)</p></td>
+<td class="text-left"><p><a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/packing_analysis.html">Packing analysis</a></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The force laws, colliders, domains, integrators and writers are registries. It is easy to add your own: write one class and register it, and its name then works as a key. The <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/custom_modules_guide.html">custom modules guide</a> shows how.</p>
+</section>
+<section id="performance">
+<h2>Performance<a class="headerlink" href="#performance" title="Link to this heading">#</a></h2>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/scaling-dark.svg">
+    <img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/scaling-light.svg" width="100%" alt="Two log-log panels of particle-steps per second against the number of particles: JaxDEM and 8 other codes on the GPU, JaxDEM and 6 other codes on 6 CPU cores">
+  </picture>
+</p>
+<p>Spheres in a 3D periodic box at a packing fraction of 0.55, with a linear spring contact. A dotted line (walls) is a code without a periodic box: it runs the same spheres between spring walls. For “spheres only”, <code class="docutils literal notranslate"><span class="pre">only_spheres=True</span></code> tells JaxDEM that no particle is part of a clump or a mesh, as the other codes assume. On the GPU, JaxDEM, LAMMPS (KOKKOS) and HOOMD-blue are the fastest codes.</p>
+<p>The <a class="reference external" href="https://cdelv.github.io/JaxDEM/benchmarks/index.html">benchmarks page</a> has 2D cases, frictional contacts, each collider and domain, and the history for each commit.</p>
+<p>A full scene is slower than the benchmark. The landslide in the gallery has walls, fixed spheres and a free surface, and it runs at 194 million particle-steps per second. The hourglass runs at 48 million, because contact with a mesh costs more than contact between spheres. The polyhedra run at 30 million, because contact between two triangles costs more again.</p>
+</section>
+<section id="installation">
+<h2>Installation<a class="headerlink" href="#installation" title="Link to this heading">#</a></h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>JaxDEM<span class="w">                 </span><span class="c1"># the DEM solver</span>
+pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"JaxDEM[io]"</span><span class="w">           </span><span class="c1"># with VTK, HDF5 and checkpoint output</span>
+pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"JaxDEM[all]"</span><span class="w">          </span><span class="c1"># with output and reinforcement learning</span>
+</pre></div>
+</div>
+<p>JaxDEM needs Python 3.12 or newer and JAX 0.8.1 or newer. The default JAX package runs on the CPU. For an NVIDIA GPU, install the CUDA build of JAX in the same command:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"JaxDEM[io]"</span><span class="w"> </span><span class="s2">"jax[cuda13]"</span>
+</pre></div>
+</div>
+<p>The <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/installation_guide.html">installation guide</a> has the other backends and the setup for development. To get the current <code class="docutils literal notranslate"><span class="pre">main</span></code> branch, install from GitHub:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"JaxDEM[io] @ git+https://github.com/cdelv/JaxDEM"</span>
+</pre></div>
+</div>
+</section>
+<section id="quick-start">
+<h2>Quick start<a class="headerlink" href="#quick-start" title="Link to this heading">#</a></h2>
+<p>One thousand spheres fall in a closed box:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">jaxdem</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jdem</span>
+
+<span class="n">state</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">grid_state</span><span class="p">(</span><span class="n">n_per_axis</span><span class="o">=</span><span class="p">(</span><span class="mi">10</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="mi">10</span><span class="p">),</span> <span class="n">spacing</span><span class="o">=</span><span class="mf">1.1</span><span class="p">,</span> <span class="n">radius</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span>
+<span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+    <span class="n">state</span><span class="o">=</span><span class="n">state</span><span class="p">,</span>
+    <span class="n">dt</span><span class="o">=</span><span class="mf">1e-3</span><span class="p">,</span>
+    <span class="n">domain_type</span><span class="o">=</span><span class="s2">"reflect"</span><span class="p">,</span>
+    <span class="n">domain_kw</span><span class="o">=</span><span class="p">{</span><span class="s2">"box_size"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mf">20.0</span><span class="p">),</span> <span class="s2">"anchor"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="o">-</span><span class="mf">4.0</span><span class="p">)},</span>
+    <span class="n">collider_type</span><span class="o">=</span><span class="s2">"cell_list"</span><span class="p">,</span>
+    <span class="n">force_manager_kw</span><span class="o">=</span><span class="p">{</span><span class="s2">"gravity"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">9.81</span><span class="p">])},</span>
+<span class="p">)</span>
+<span class="n">state</span><span class="p">,</span> <span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">initialize</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">system</span><span class="p">)</span>
+
+<span class="k">with</span> <span class="n">jdem</span><span class="o">.</span><span class="n">VTKWriter</span><span class="p">(</span><span class="n">directory</span><span class="o">=</span><span class="s2">"frames"</span><span class="p">)</span> <span class="k">as</span> <span class="n">writer</span><span class="p">:</span>  <span class="c1"># needs JaxDEM[io]</span>
+    <span class="k">for</span> <span class="n">frame</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">200</span><span class="p">):</span>
+        <span class="n">state</span><span class="p">,</span> <span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">system</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">50</span><span class="p">)</span>  <span class="c1"># 50 time steps in one compiled loop</span>
+        <span class="n">writer</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">system</span><span class="p">)</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">System.step</span></code> runs the 50 time steps of a frame in one compiled loop. The writer saves each frame in the background, so the output does not interrupt the simulation. Open the <code class="docutils literal notranslate"><span class="pre">frames</span></code> folder in ParaView to see the result.</p>
+<p>Each part of the system is an argument. For example, this is the same box with frictional grains and a neighbor list:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">sand</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">Material</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+    <span class="s2">"elasticfrict"</span><span class="p">,</span> <span class="n">young</span><span class="o">=</span><span class="mf">1e4</span><span class="p">,</span> <span class="n">poisson</span><span class="o">=</span><span class="mf">0.3</span><span class="p">,</span> <span class="n">density</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">mu</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">e</span><span class="o">=</span><span class="mf">0.3</span><span class="p">,</span> <span class="n">mu_r</span><span class="o">=</span><span class="mf">0.1</span>
+<span class="p">)</span>
+<span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+    <span class="n">state</span><span class="o">=</span><span class="n">state</span><span class="p">,</span>
+    <span class="n">dt</span><span class="o">=</span><span class="mf">1e-3</span><span class="p">,</span>
+    <span class="n">mat_table</span><span class="o">=</span><span class="n">jdem</span><span class="o">.</span><span class="n">MaterialTable</span><span class="o">.</span><span class="n">from_materials</span><span class="p">([</span><span class="n">sand</span><span class="p">]),</span>
+    <span class="n">force_model_type</span><span class="o">=</span><span class="s2">"cundallstrack"</span><span class="p">,</span>
+    <span class="n">collider_type</span><span class="o">=</span><span class="s2">"neighbor_list"</span><span class="p">,</span>
+    <span class="n">collider_kw</span><span class="o">=</span><span class="p">{</span><span class="s2">"cutoff"</span><span class="p">:</span> <span class="mf">1.0</span><span class="p">,</span> <span class="s2">"skin"</span><span class="p">:</span> <span class="mf">0.2</span><span class="p">,</span> <span class="s2">"max_neighbors"</span><span class="p">:</span> <span class="mi">8</span><span class="p">},</span>
+    <span class="n">domain_type</span><span class="o">=</span><span class="s2">"reflect"</span><span class="p">,</span>
+    <span class="n">domain_kw</span><span class="o">=</span><span class="p">{</span><span class="s2">"box_size"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mf">20.0</span><span class="p">),</span> <span class="s2">"anchor"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="o">-</span><span class="mf">4.0</span><span class="p">)},</span>
+    <span class="n">force_manager_kw</span><span class="o">=</span><span class="p">{</span><span class="s2">"gravity"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">9.81</span><span class="p">])},</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/quickstart.webp" width="100%" alt="Two boxes. On the left, a block of spheres falls, and the spheres fill the box. On the right, the same block falls, and the grains settle into a flat bed">
+  <br>
+  <sub>The two systems above, with the same run. On the left, the default contact is a spring without damping. The spheres keep their energy and fill the box. On the right, friction and inelastic contacts remove the energy, and the grains settle into a bed.
+  <br>
+  1,000 spheres · 10,000 time steps · <b>14&nbsp;s</b> and <b>10&nbsp;s</b></sub>
+</p>
+<p>The <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/introduction.html">introduction</a> explains each step.</p>
+</section>
+<section id="species-materials-and-force-laws">
+<h2>Species, materials and force laws<a class="headerlink" href="#species-materials-and-force-laws" title="Link to this heading">#</a></h2>
+<p>Each particle has a material and a species. The material gives the properties of a contact: stiffness, friction and restitution. The species selects the force law. A <code class="docutils literal notranslate"><span class="pre">ForceRouter</span></code> holds one law for each pair of species, and a <code class="docutils literal notranslate"><span class="pre">LawCombiner</span></code> adds two or more laws into one. Here, wet grains have the friction law plus a liquid bridge. The bridge is not part of JaxDEM. It is a custom force law, the class <code class="docutils literal notranslate"><span class="pre">Bridge</span></code> of the <a class="reference external" href="https://github.com/cdelv/JaxDEM/blob/main/demos/sandcastle.py">sandcastle script</a>:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">quartz</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">Material</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="s2">"elasticfrict"</span><span class="p">,</span> <span class="n">density</span><span class="o">=</span><span class="mf">2650.0</span><span class="p">,</span> <span class="n">young</span><span class="o">=</span><span class="mf">1.4e5</span><span class="p">,</span> <span class="n">poisson</span><span class="o">=</span><span class="mf">0.17</span><span class="p">,</span> <span class="n">mu</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">mu_r</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span> <span class="n">e</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span>
+<span class="n">steel</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">Material</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="s2">"elasticfrict"</span><span class="p">,</span> <span class="n">density</span><span class="o">=</span><span class="mf">7850.0</span><span class="p">,</span> <span class="n">young</span><span class="o">=</span><span class="mf">4.0e5</span><span class="p">,</span> <span class="n">poisson</span><span class="o">=</span><span class="mf">0.29</span><span class="p">,</span> <span class="n">mu</span><span class="o">=</span><span class="mf">0.3</span><span class="p">,</span> <span class="n">mu_r</span><span class="o">=</span><span class="mf">0.05</span><span class="p">,</span> <span class="n">e</span><span class="o">=</span><span class="mf">0.6</span><span class="p">)</span>
+<span class="n">table</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">MaterialTable</span><span class="o">.</span><span class="n">from_materials</span><span class="p">([</span><span class="n">quartz</span><span class="p">,</span> <span class="n">steel</span><span class="p">])</span>
+
+<span class="n">friction</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">ForceModel</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="s2">"cundallstrack"</span><span class="p">)</span>
+<span class="n">soapy</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">LawCombiner</span><span class="p">(</span><span class="n">laws</span><span class="o">=</span><span class="p">(</span><span class="n">friction</span><span class="p">,</span> <span class="n">Bridge</span><span class="p">(</span><span class="n">tension</span><span class="o">=</span><span class="mf">0.030</span><span class="p">)))</span>  <span class="c1"># the sum of two laws</span>
+<span class="n">water</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">LawCombiner</span><span class="p">(</span><span class="n">laws</span><span class="o">=</span><span class="p">(</span><span class="n">friction</span><span class="p">,</span> <span class="n">Bridge</span><span class="p">(</span><span class="n">tension</span><span class="o">=</span><span class="mf">0.072</span><span class="p">)))</span>
+
+<span class="n">DRY</span><span class="p">,</span> <span class="n">SOAP</span><span class="p">,</span> <span class="n">WET</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span>  <span class="c1"># the species: what is between the grains</span>
+<span class="n">router</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">ForceRouter</span><span class="o">.</span><span class="n">from_dict</span><span class="p">(</span>
+    <span class="n">S</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+    <span class="n">mapping</span><span class="o">=</span><span class="p">{</span>
+        <span class="p">(</span><span class="n">DRY</span><span class="p">,</span> <span class="n">DRY</span><span class="p">):</span> <span class="n">friction</span><span class="p">,</span>
+        <span class="p">(</span><span class="n">SOAP</span><span class="p">,</span> <span class="n">SOAP</span><span class="p">):</span> <span class="n">soapy</span><span class="p">,</span>
+        <span class="p">(</span><span class="n">WET</span><span class="p">,</span> <span class="n">WET</span><span class="p">):</span> <span class="n">water</span><span class="p">,</span>  <span class="c1"># write soapy here, and the castle of sand in water falls</span>
+        <span class="p">(</span><span class="n">DRY</span><span class="p">,</span> <span class="n">SOAP</span><span class="p">):</span> <span class="n">friction</span><span class="p">,</span>
+        <span class="p">(</span><span class="n">DRY</span><span class="p">,</span> <span class="n">WET</span><span class="p">):</span> <span class="n">friction</span><span class="p">,</span>
+        <span class="p">(</span><span class="n">SOAP</span><span class="p">,</span> <span class="n">WET</span><span class="p">):</span> <span class="n">soapy</span><span class="p">,</span>
+    <span class="p">},</span>
+<span class="p">)</span>
+
+<span class="c1"># Two pairs of grains that touch: a dry pair of quartz and a wet pair of steel.</span>
+<span class="n">pos</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">1e-3</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">5e-3</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">],</span> <span class="p">[</span><span class="mf">6e-3</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]])</span>
+<span class="n">state</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">State</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+    <span class="n">pos</span><span class="o">=</span><span class="n">pos</span><span class="p">,</span> <span class="n">rad</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">4</span><span class="p">,</span> <span class="mf">5e-4</span><span class="p">),</span> <span class="n">mat_table</span><span class="o">=</span><span class="n">table</span><span class="p">,</span>
+    <span class="n">mat_id</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">]),</span> <span class="n">species_id</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">DRY</span><span class="p">,</span> <span class="n">DRY</span><span class="p">,</span> <span class="n">WET</span><span class="p">,</span> <span class="n">WET</span><span class="p">]),</span>
+<span class="p">)</span>
+<span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">state</span><span class="o">=</span><span class="n">state</span><span class="p">,</span> <span class="n">dt</span><span class="o">=</span><span class="mf">2e-5</span><span class="p">,</span> <span class="n">mat_table</span><span class="o">=</span><span class="n">table</span><span class="p">,</span> <span class="n">force_model</span><span class="o">=</span><span class="n">router</span><span class="p">)</span>
+<span class="n">state</span><span class="p">,</span> <span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">initialize</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">system</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">force</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">])</span>  <span class="c1"># [ 0.  0.  0.00022619 -0.00022619]: the bridge pulls the wet pair together</span>
+</pre></div>
+</div>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/sandcastle.webp" width="100%" alt="Four sandcastles side by side. The castle of dry sand flows flat, the castle of steel shot slumps, the castle of sand in soapy water loses its keep and then its towers, and the castle of sand in water stands">
+  <br>
+  <sub>Four castles come from one mold: the same 64,719 grains at the same places, 4 cm tall. The laws and the materials are those of the code above. Dry sand has friction only, and its castle flows flat. In water, a liquid bridge pulls two grains that touch with 19 times the weight of a sand grain, and the castle stands. Soap decreases the surface tension to 40%. That castle loses its keep, and then its towers. Steel shot in water has the same bridges, but a steel grain weighs three times as much, so its castle slumps.
+  <br>
+  258,876 grains · 61,104 floor spheres · 60,000 time steps · <b>2&nbsp;min&nbsp;54&nbsp;s</b> · 118 million particle-steps/s</sub>
+</p>
+<p>The bridge is the fit of <a class="reference external" href="https://doi.org/10.1021/la000657y">Willett et al. (2000)</a> for a small bridge of a liquid that wets the grains fully: a pull of 2πγR at contact, which decreases with the gap until the bridge breaks. One bridge holds 0.001 mm³ of liquid. The model has no viscous force, and a bridge also acts before the first contact.</p>
+<p>The same two tools make a rock. In a bonded-particle model (<a class="reference external" href="https://doi.org/10.1016/j.ijrmms.2004.09.011">Potyondy and Cundall, 2004</a>), cement holds each pair of spheres that touch, and a bond that breaks is a crack. Here the species of a sphere is its mineral, and the router holds one bond strength for each pair of minerals. The bond is a custom law too. The class <code class="docutils literal notranslate"><span class="pre">Bond</span></code> of the <a class="reference external" href="https://github.com/cdelv/JaxDEM/blob/main/demos/granite.py">granite script</a> shows how to define a custom law with history:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">D</span> <span class="o">=</span> <span class="mf">1e-3</span>  <span class="c1"># diameter of a sphere (m)</span>
+<span class="c1"># Four minerals: density (kg/m^3), Young's modulus (Pa), Poisson ratio (Farahmand and Diederichs 2015), volume fraction (Lan et al. 2010).</span>
+<span class="n">QUARTZ</span><span class="p">,</span> <span class="n">FELDSPAR</span><span class="p">,</span> <span class="n">PLAGIOCLASE</span><span class="p">,</span> <span class="n">BIOTITE</span> <span class="o">=</span> <span class="nb">range</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span>
+<span class="n">NAMES</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"quartz"</span><span class="p">,</span> <span class="s2">"K-feldspar"</span><span class="p">,</span> <span class="s2">"plagioclase"</span><span class="p">,</span> <span class="s2">"biotite"</span><span class="p">)</span>
+<span class="n">MINERALS</span> <span class="o">=</span> <span class="p">((</span><span class="mf">2650.0</span><span class="p">,</span> <span class="mf">94.5e9</span><span class="p">,</span> <span class="mf">0.08</span><span class="p">,</span> <span class="mf">0.3</span><span class="p">),</span> <span class="p">(</span><span class="mf">2560.0</span><span class="p">,</span> <span class="mf">69.8e9</span><span class="p">,</span> <span class="mf">0.28</span><span class="p">,</span> <span class="mf">0.4</span><span class="p">),</span> <span class="p">(</span><span class="mf">2630.0</span><span class="p">,</span> <span class="mf">88.1e9</span><span class="p">,</span> <span class="mf">0.26</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">),</span> <span class="p">(</span><span class="mf">3050.0</span><span class="p">,</span> <span class="mf">33.8e9</span><span class="p">,</span> <span class="mf">0.36</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">))</span>
+<span class="c1"># The strength of the cement for each pair of minerals (MPa): rows and columns are quartz, K-feldspar, plagioclase, biotite.</span>
+<span class="n">STRENGTH</span> <span class="o">=</span> <span class="p">[[</span><span class="mi">300</span><span class="p">,</span> <span class="mi">120</span><span class="p">,</span> <span class="mi">120</span><span class="p">,</span> <span class="mi">60</span><span class="p">],</span> <span class="p">[</span><span class="mi">120</span><span class="p">,</span> <span class="mi">240</span><span class="p">,</span> <span class="mi">120</span><span class="p">,</span> <span class="mi">60</span><span class="p">],</span> <span class="p">[</span><span class="mi">120</span><span class="p">,</span> <span class="mi">120</span><span class="p">,</span> <span class="mi">240</span><span class="p">,</span> <span class="mi">60</span><span class="p">],</span> <span class="p">[</span><span class="mi">60</span><span class="p">,</span> <span class="mi">60</span><span class="p">,</span> <span class="mi">60</span><span class="p">,</span> <span class="mi">120</span><span class="p">]]</span>
+<span class="n">STIFF</span><span class="p">,</span> <span class="n">STRONG</span> <span class="o">=</span> <span class="mf">1.29</span><span class="p">,</span> <span class="mf">1.08</span>  <span class="c1"># the calibration: one factor on the four moduli and one on the table of strengths</span>
+<span class="n">table</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">MaterialTable</span><span class="o">.</span><span class="n">from_materials</span><span class="p">(</span>
+    <span class="p">[</span><span class="n">jdem</span><span class="o">.</span><span class="n">Material</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="s2">"elasticfrict"</span><span class="p">,</span> <span class="n">density</span><span class="o">=</span><span class="n">rho</span><span class="p">,</span> <span class="n">young</span><span class="o">=</span><span class="n">STIFF</span> <span class="o">*</span> <span class="n">young</span><span class="p">,</span> <span class="n">poisson</span><span class="o">=</span><span class="n">nu</span><span class="p">,</span> <span class="n">mu</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">e</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span> <span class="k">for</span> <span class="n">rho</span><span class="p">,</span> <span class="n">young</span><span class="p">,</span> <span class="n">nu</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">MINERALS</span><span class="p">]</span>
+<span class="p">)</span>
+<span class="n">contact</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">ForceModel</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="s2">"cundallstrack"</span><span class="p">)</span>
+<span class="n">router</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">ForceRouter</span><span class="o">.</span><span class="n">from_dict</span><span class="p">(</span>
+    <span class="n">S</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
+    <span class="n">mapping</span><span class="o">=</span><span class="p">{(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">):</span> <span class="n">jdem</span><span class="o">.</span><span class="n">LawCombiner</span><span class="p">(</span><span class="n">laws</span><span class="o">=</span><span class="p">(</span><span class="n">contact</span><span class="p">,</span> <span class="n">Bond</span><span class="p">(</span><span class="n">strength</span><span class="o">=</span><span class="n">STRONG</span> <span class="o">*</span> <span class="mf">1e6</span> <span class="o">*</span> <span class="n">STRENGTH</span><span class="p">[</span><span class="n">a</span><span class="p">][</span><span class="n">b</span><span class="p">])))</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span> <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="mi">4</span><span class="p">)},</span>
+<span class="p">)</span>
+
+<span class="c1"># A very small test. One sphere of each pair moves away from the other. The cement must break at the strength of the pair.</span>
+<span class="n">pairs</span> <span class="o">=</span> <span class="p">((</span><span class="n">QUARTZ</span><span class="p">,</span> <span class="n">QUARTZ</span><span class="p">),</span> <span class="p">(</span><span class="n">QUARTZ</span><span class="p">,</span> <span class="n">FELDSPAR</span><span class="p">),</span> <span class="p">(</span><span class="n">QUARTZ</span><span class="p">,</span> <span class="n">BIOTITE</span><span class="p">))</span>
+<span class="n">kind</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">pairs</span><span class="p">)</span><span class="o">.</span><span class="n">ravel</span><span class="p">()</span>
+<span class="n">x</span><span class="p">,</span> <span class="n">y</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">6</span><span class="p">)</span> <span class="o">%</span> <span class="mi">2</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">6</span><span class="p">)</span> <span class="o">//</span> <span class="mi">2</span>
+<span class="n">state</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">State</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+    <span class="n">pos</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">x</span> <span class="o">*</span> <span class="n">D</span><span class="p">,</span> <span class="n">y</span> <span class="o">*</span> <span class="mi">5</span> <span class="o">*</span> <span class="n">D</span><span class="p">,</span> <span class="mi">0</span> <span class="o">*</span> <span class="n">x</span><span class="p">],</span> <span class="mi">1</span><span class="p">),</span> <span class="n">rad</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">6</span><span class="p">,</span> <span class="n">D</span> <span class="o">/</span> <span class="mi">2</span><span class="p">),</span> <span class="n">vel</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="mf">0.05</span> <span class="o">*</span> <span class="n">x</span><span class="p">,</span> <span class="mi">0</span> <span class="o">*</span> <span class="n">x</span><span class="p">,</span> <span class="mi">0</span> <span class="o">*</span> <span class="n">x</span><span class="p">],</span> <span class="mi">1</span><span class="p">),</span>
+    <span class="n">mat_id</span><span class="o">=</span><span class="n">kind</span><span class="p">,</span> <span class="n">species_id</span><span class="o">=</span><span class="n">kind</span><span class="p">,</span> <span class="n">fixed</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">6</span><span class="p">,</span> <span class="kc">True</span><span class="p">),</span> <span class="n">mat_table</span><span class="o">=</span><span class="n">table</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">state</span><span class="o">=</span><span class="n">state</span><span class="p">,</span> <span class="n">dt</span><span class="o">=</span><span class="mf">3e-8</span><span class="p">,</span> <span class="n">mat_table</span><span class="o">=</span><span class="n">table</span><span class="p">,</span> <span class="n">force_model</span><span class="o">=</span><span class="n">router</span><span class="p">,</span> <span class="n">domain_type</span><span class="o">=</span><span class="s2">"free"</span><span class="p">)</span>
+<span class="n">state</span><span class="p">,</span> <span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">initialize</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">system</span><span class="p">)</span>
+<span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">pull</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">trajectory_rollout</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">system</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">2500</span><span class="p">,</span> <span class="n">save_fn</span><span class="o">=</span><span class="k">lambda</span> <span class="n">state</span><span class="p">,</span> <span class="n">system</span><span class="p">:</span> <span class="o">-</span><span class="n">state</span><span class="o">.</span><span class="n">force</span><span class="p">[</span><span class="mi">1</span><span class="p">::</span><span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">])</span>
+<span class="k">for</span> <span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">),</span> <span class="n">stress</span><span class="p">,</span> <span class="n">last</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">pairs</span><span class="p">,</span> <span class="n">pull</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">pi</span> <span class="o">*</span> <span class="n">D</span><span class="o">**</span><span class="mi">2</span> <span class="o">/</span> <span class="mi">4</span><span class="p">)</span> <span class="o">/</span> <span class="mf">1e6</span><span class="p">,</span> <span class="n">pull</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">NAMES</span><span class="p">[</span><span class="n">a</span><span class="p">]</span><span class="si">}</span><span class="s2">-</span><span class="si">{</span><span class="n">NAMES</span><span class="p">[</span><span class="n">b</span><span class="p">]</span><span class="si">}</span><span class="s2">: the cement holds up to </span><span class="si">{</span><span class="n">stress</span><span class="si">:</span><span class="s2">.0f</span><span class="si">}</span><span class="s2"> MPa, then </span><span class="si">{</span><span class="nb">abs</span><span class="p">(</span><span class="n">last</span><span class="p">)</span><span class="si">:</span><span class="s2">.0f</span><span class="si">}</span><span class="s2"> N"</span><span class="p">)</span>
+</pre></div>
+</div>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/granite.webp" width="100%" alt="A core of granite between two platens: a cut through the core with the four minerals and the broken bonds in yellow, and the stress on the platens against the strain">
+  <br>
+  <sub>A core of granite, 40 mm by 80 mm, breaks between two platens. The picture is a cut through the axis, and a yellow line is a broken bond. The boundaries between two minerals break first. Then the cracks join, and the core fails at 209 MPa. Two factors are fitted to the laboratory tests of Lac du Bonnet granite (<a href="https://doi.org/10.1016/j.ijrmms.2009.05.008">Wang and Tonon, 2009</a>): one for the Young's modulus (69 GPa) and one for the strength (200 to 216 MPa).
+  <br>
+  117,997 spheres · 351,142 bonds · 75,000 time steps · <b>3&nbsp;min&nbsp;7&nbsp;s</b> after 91 s for the mold · 53 million particle-steps/s</sub>
+</p>
+</section>
+<section id="batches">
+<h2>Batches<a class="headerlink" href="#batches" title="Link to this heading">#</a></h2>
+<p>A function that builds a simulation is a JAX function, so <code class="docutils literal notranslate"><span class="pre">jax.vmap</span></code> makes a batch of simulations from it. This is the experiment of the animation below: sixteen rotating drums, each at its own speed. The <a class="reference external" href="https://github.com/cdelv/JaxDEM/blob/main/demos/sweep.py">drums script</a> has the geometry and the material of one drum:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">drum</span><span class="p">(</span><span class="n">omega</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""One drum that turns at the angular velocity omega."""</span>
+    <span class="n">radius</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">bed</span><span class="p">))</span> <span class="o">%</span> <span class="mi">2</span> <span class="o">==</span> <span class="mi">0</span><span class="p">,</span> <span class="mf">0.42</span><span class="p">,</span> <span class="mf">0.54</span><span class="p">)</span>  <span class="c1"># two grain sizes</span>
+    <span class="n">state</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">State</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">pos</span><span class="o">=</span><span class="n">bed</span><span class="p">,</span> <span class="n">rad</span><span class="o">=</span><span class="n">radius</span><span class="p">,</span> <span class="n">mat_table</span><span class="o">=</span><span class="n">sand</span><span class="p">)</span>
+    <span class="n">state</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">State</span><span class="o">.</span><span class="n">add_clump</span><span class="p">(</span>  <span class="c1"># the wall: one rigid body with a fixed angular velocity</span>
+        <span class="n">state</span><span class="p">,</span> <span class="n">pos</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">tile</span><span class="p">(</span><span class="n">center</span><span class="p">,</span> <span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">wall</span><span class="p">),</span> <span class="mi">1</span><span class="p">)),</span> <span class="n">pos_p</span><span class="o">=</span><span class="n">wall</span> <span class="o">-</span> <span class="n">center</span><span class="p">,</span> <span class="n">rad</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">wall</span><span class="p">),</span> <span class="mf">0.5</span><span class="p">),</span>
+        <span class="n">ang_vel</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="o">-</span><span class="n">omega</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]),</span> <span class="n">mass</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="mf">1e3</span><span class="p">),</span> <span class="n">inertia</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mf">1e5</span><span class="p">),</span>
+        <span class="n">fixed</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">wall</span><span class="p">),</span> <span class="nb">bool</span><span class="p">),</span>
+    <span class="p">)</span>
+    <span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+        <span class="n">state</span><span class="o">=</span><span class="n">state</span><span class="p">,</span> <span class="n">dt</span><span class="o">=</span><span class="mf">1e-3</span><span class="p">,</span> <span class="n">mat_table</span><span class="o">=</span><span class="n">sand</span><span class="p">,</span> <span class="n">force_model_type</span><span class="o">=</span><span class="s2">"cundallstrack"</span><span class="p">,</span>
+        <span class="n">domain_type</span><span class="o">=</span><span class="s2">"periodic"</span><span class="p">,</span> <span class="n">domain_kw</span><span class="o">=</span><span class="p">{</span><span class="s2">"box_size"</span><span class="p">:</span> <span class="n">box</span><span class="p">,</span> <span class="s2">"anchor"</span><span class="p">:</span> <span class="o">-</span><span class="n">box</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">])},</span>
+        <span class="n">collider_type</span><span class="o">=</span><span class="s2">"neighbor_list"</span><span class="p">,</span>
+        <span class="n">collider_kw</span><span class="o">=</span><span class="p">{</span><span class="s2">"cutoff"</span><span class="p">:</span> <span class="mf">1.1</span><span class="p">,</span> <span class="s2">"skin"</span><span class="p">:</span> <span class="mf">0.5</span><span class="p">,</span> <span class="s2">"max_neighbors"</span><span class="p">:</span> <span class="mi">12</span><span class="p">,</span> <span class="s2">"secondary_collider_type"</span><span class="p">:</span> <span class="s2">"cell_list"</span><span class="p">},</span>
+        <span class="n">force_manager_kw</span><span class="o">=</span><span class="p">{</span><span class="s2">"gravity"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="o">-</span><span class="n">G</span><span class="p">])},</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">initialize</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">system</span><span class="p">)</span>
+
+<span class="n">speed</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">logspace</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">log10</span><span class="p">(</span><span class="mf">0.14</span><span class="p">),</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log10</span><span class="p">(</span><span class="mf">2.0</span><span class="p">),</span> <span class="mi">16</span><span class="p">)</span>      <span class="c1"># as a fraction of the critical speed</span>
+<span class="n">states</span><span class="p">,</span> <span class="n">systems</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">drum</span><span class="p">)(</span><span class="n">speed</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">G</span> <span class="o">/</span> <span class="n">R</span><span class="p">))</span>      <span class="c1"># sixteen drums</span>
+<span class="n">states</span><span class="p">,</span> <span class="n">systems</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="n">states</span><span class="p">,</span> <span class="n">systems</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">53_000</span><span class="p">)</span>  <span class="c1"># sixteen simulations in one compiled loop</span>
+
+<span class="n">above</span> <span class="o">=</span> <span class="p">(</span><span class="n">states</span><span class="o">.</span><span class="n">pos</span><span class="p">[:,</span> <span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="n">bed</span><span class="p">),</span> <span class="mi">2</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>        <span class="c1"># the part of each bed above the axis</span>
+<span class="nb">print</span><span class="p">((</span><span class="mi">100</span> <span class="o">*</span> <span class="n">above</span><span class="p">)</span><span class="o">.</span><span class="n">round</span><span class="p">()</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">))</span>  <span class="c1"># [ 2  1  3  4  4  5  6  6  9 10 11 15 44 49 47 64]</span>
+</pre></div>
+</div>
+<p>The last four drums turn faster than the critical speed. There the grains stay on the wall, and about half of each bed is above the axis.</p>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/sweep.webp" width="100%" alt="Sixteen rotating drums of grains, each at a different speed">
+  <br>
+  <sub>Sixteen drums turn at sixteen speeds in one <code>vmap</code> call. Each label is the speed as a percent of the critical speed, at which the centrifugal force at the wall is equal to the weight. A slow bed slides down its own slope. A faster bed throws its grains, and a ball mill uses this regime to grind ore. Above the critical speed, the grains stay on the wall. <a href="https://cdelv.github.io/JaxDEM/auto_examples/batched_granular_experiments.html">Batching example</a>
+  <br>
+  16 drums · 2,863 grains and 1,570 wall spheres in each · 53,000 time steps · <b>80&nbsp;s</b> · 97 million particle-steps/s</sub>
+</p>
+<p>One drum alone takes 30 s: 20 s to compile and 10 s to run. Sixteen drums one after the other take 182 s in one process. The batch takes 80 s, which is 2.3 times faster, because one drum of 4,433 spheres does not fill the GPU. The batch is also less code. One <code class="docutils literal notranslate"><span class="pre">vmap</span></code> call replaces the loop over the runs, the sixteen speeds are one array, and each result comes back as one array with an axis for the drums.</p>
+<p>A batch can also go across devices. The <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/multi_gpu_guide.html">multi-GPU guide</a> shows how to shard a batch of simulations.</p>
+</section>
+<section id="gradients">
+<h2>Gradients<a class="headerlink" href="#gradients" title="Link to this heading">#</a></h2>
+<p>The derivative transformations apply to a simulation in the same way. This example is a design problem: which masses make a crystal focus a pulse on one point? <code class="docutils literal notranslate"><span class="pre">jax.grad</span></code> gives the derivative of the kinetic energy at the target with respect to each mass, through each time step.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">jaxdem</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jdem</span>
+
+<span class="n">nx</span><span class="p">,</span> <span class="n">ny</span><span class="p">,</span> <span class="n">a</span> <span class="o">=</span> <span class="mi">40</span><span class="p">,</span> <span class="mi">24</span><span class="p">,</span> <span class="mf">0.95</span>  <span class="c1"># a crystal of 960 disks that press on each other</span>
+<span class="n">i</span><span class="p">,</span> <span class="n">j</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">meshgrid</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">nx</span><span class="p">),</span> <span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">ny</span><span class="p">),</span> <span class="n">indexing</span><span class="o">=</span><span class="s2">"ij"</span><span class="p">)</span>
+<span class="n">pos</span> <span class="o">=</span> <span class="n">a</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">i</span> <span class="o">*</span> <span class="mi">3</span><span class="o">**</span><span class="mf">0.5</span> <span class="o">/</span> <span class="mi">2</span><span class="p">,</span> <span class="n">j</span> <span class="o">+</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="p">(</span><span class="n">i</span> <span class="o">%</span> <span class="mi">2</span><span class="p">)],</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
+<span class="n">vel</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">pos</span><span class="p">)</span><span class="o">.</span><span class="n">at</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="p">(((</span><span class="n">i</span><span class="o">.</span><span class="n">ravel</span><span class="p">()</span> <span class="o">-</span> <span class="mi">5</span><span class="p">)</span> <span class="o">/</span> <span class="mi">2</span><span class="p">)</span> <span class="o">**</span> <span class="mi">2</span><span class="p">)))</span>  <span class="c1"># a pulse</span>
+<span class="n">target</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">pos</span> <span class="o">-</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">24.0</span><span class="p">,</span> <span class="mf">11.0</span><span class="p">]),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mf">2.0</span>
+<span class="n">cell</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"box_size"</span><span class="p">:</span> <span class="n">a</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">nx</span> <span class="o">*</span> <span class="mi">3</span><span class="o">**</span><span class="mf">0.5</span> <span class="o">/</span> <span class="mi">2</span><span class="p">,</span> <span class="n">ny</span><span class="p">])}</span>
+<span class="n">system</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">state_shape</span><span class="o">=</span><span class="n">pos</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dt</span><span class="o">=</span><span class="mf">1e-3</span><span class="p">,</span> <span class="n">domain_type</span><span class="o">=</span><span class="s2">"periodic"</span><span class="p">,</span> <span class="n">domain_kw</span><span class="o">=</span><span class="n">cell</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">energy_at_target</span><span class="p">(</span><span class="n">mass</span><span class="p">):</span>
+    <span class="n">state</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">State</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">pos</span><span class="o">=</span><span class="n">pos</span><span class="p">,</span> <span class="n">vel</span><span class="o">=</span><span class="n">vel</span><span class="p">,</span> <span class="n">rad</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">nx</span> <span class="o">*</span> <span class="n">ny</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">),</span> <span class="n">mass</span><span class="o">=</span><span class="n">mass</span><span class="p">)</span>
+    <span class="n">state</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="o">*</span><span class="n">jdem</span><span class="o">.</span><span class="n">System</span><span class="o">.</span><span class="n">initialize</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">system</span><span class="p">),</span> <span class="n">n</span><span class="o">=</span><span class="mi">200</span><span class="p">)</span>
+    <span class="k">return</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">mass</span><span class="p">[</span><span class="n">target</span><span class="p">]</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">vel</span><span class="p">[</span><span class="n">target</span><span class="p">]</span> <span class="o">**</span> <span class="mi">2</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+
+<span class="n">slope</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">jit</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">value_and_grad</span><span class="p">(</span><span class="n">energy_at_target</span><span class="p">))</span>  <span class="c1"># 960 derivatives through 200 time steps</span>
+<span class="n">mass</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="n">nx</span> <span class="o">*</span> <span class="n">ny</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">step</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">41</span><span class="p">):</span>
+    <span class="n">energy</span><span class="p">,</span> <span class="n">grad</span> <span class="o">=</span> <span class="n">slope</span><span class="p">(</span><span class="n">mass</span><span class="p">)</span>
+    <span class="n">mass</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">mass</span> <span class="o">+</span> <span class="mf">0.05</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sign</span><span class="p">(</span><span class="n">grad</span><span class="p">),</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">2.0</span><span class="p">)</span>  <span class="c1"># each mass stays between 0.5 and 2</span>
+    <span class="k">if</span> <span class="n">step</span> <span class="o">%</span> <span class="mi">10</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"gradient step </span><span class="si">{</span><span class="n">step</span><span class="si">:</span><span class="s2">2d</span><span class="si">}</span><span class="s2">: kinetic energy at the target </span><span class="si">{</span><span class="n">energy</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</pre></div>
+</div>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/lens.webp" width="100%" alt="A flat pulse crosses a crystal of beads. A pattern of heavy and light beads grows over the gradient steps. Then the same pulse closes on one point and makes a spike">
+  <br>
+  <sub>A pressure pulse crosses a crystal of 14,720 disks. The height and the glow of a disk show its kinetic energy, and the color shows its mass. First each disk has the same mass: the pulse stays flat and passes the target (the ring). Then <code>jax.grad</code> differentiates the kinetic energy of the target after the last time step with respect to each mass, through all 900 time steps. 200 gradient steps set each mass between 0.5 and 2, and the picture shows the last time step for each of them. In the crystal that comes out, the same pulse closes on the target. The 14 target disks then hold 34% of the initial kinetic energy of the pulse, 15 times what the flat pulse brings. <a href="https://cdelv.github.io/JaxDEM/auto_examples/infer_contact_stiffness.html">Differentiation example</a>
+  <br>
+  14,720 disks · 900 time steps · 200 gradient steps · <b>34&nbsp;s</b> · 93 million differentiated particle-steps/s</sub>
+</p>
+<p>Forward mode (<code class="docutils literal notranslate"><span class="pre">jax.jacfwd</span></code>) works with each collider. Reverse mode (<code class="docutils literal notranslate"><span class="pre">jax.grad</span></code>) works with the <code class="docutils literal notranslate"><span class="pre">naive</span></code> collider, with the neighbor list, and with a cell list that has <code class="docutils literal notranslate"><span class="pre">static=True</span></code>. It does not work with the default cell list, because that one uses <code class="docutils literal notranslate"><span class="pre">while</span></code> loops, and JAX cannot differentiate those in reverse mode. Reverse mode stores each time step, so its memory use grows with the length of the run. <code class="docutils literal notranslate"><span class="pre">jax.checkpoint</span></code> decreases that memory at the cost of more computation: with it, the 200 gradient steps of the animation use 0.3 GB of GPU memory.</p>
+</section>
+<section id="reinforcement-learning">
+<h2>Reinforcement learning<a class="headerlink" href="#reinforcement-learning" title="Link to this heading">#</a></h2>
+<p>The optional <code class="docutils literal notranslate"><span class="pre">JaxDEM[rl]</span></code> package has environments where the agents are DEM particles, actor-critic models, a PPO trainer and a <a class="reference external" href="https://github.com/PufferAI/PufferLib">PufferLib</a> wrapper. An environment is a JaxDEM simulation, so <code class="docutils literal notranslate"><span class="pre">vmap</span></code> runs many episodes in one batch on the GPU. Start with the <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/intro_to_rl.html">reinforcement learning introduction</a>.</p>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/gears.webp" width="100%" alt="Three gear robots roll together on a floor. One climbs on a second one, the third climbs over the two, and they stand as a tower of three. Six small panels show other episodes: four end as a tower and two do not">
+  <br>
+  <sub>Three gear robots build a tower. Each gear is one rigid body of 120 spheres with one motor and one magnet. The magnets pull two gears together when they are near. One policy drives each gear. It reads the motion of its gear and 32 range readings, and it sets the motor voltage. No gear has an assigned site: to reach the upper sites, a gear climbs over the others while they hold it. The policy is a recurrent actor-critic network, trained with the PPO trainer of JaxDEM. The large panel is one test episode. The small panels are the first six test episodes of 128, and the tower stands at the end in 103 of the 128.
+  <br>
+  128 episodes · 3 gears of 120 spheres in each · 240,000 time steps · <b>118&nbsp;s</b> · 96 million particle-steps/s</sub>
+</p>
+</section>
+<section id="what-jaxdem-cannot-do-yet">
+<h2>What JaxDEM cannot do (yet)<a class="headerlink" href="#what-jaxdem-cannot-do-yet" title="Link to this heading">#</a></h2>
+<ul class="simple">
+<li><p>Other shapes, such as superquadrics or level sets.</p></li>
+<li><p>Some of the popular force models. They are not implemented yet, but it is easy to define your own force law: the <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/custom_modules_guide.html">custom modules guide</a> shows how.</p></li>
+<li><p>Adding or removing particles from the simulation is not supported currently.</p></li>
+<li><p>Heat transfer, electrostatics, wear, and coupling to a fluid solver.</p></li>
+<li><p>More than one device for one simulation. <a class="reference external" href="https://cdelv.github.io/JaxDEM/auto_examples/multi_gpu_guide.html">Sharding</a> works on the batch axis only: it puts the simulations of a batch on two or more devices, but it does not divide one simulation.</p></li>
+</ul>
+</section>
+<section id="timings">
+<h2>Timings<a class="headerlink" href="#timings" title="Link to this heading">#</a></h2>
+<p>Each time and each throughput in this README comes from one laptop, except for the last three animations of the gallery:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head text-left"><p></p></th>
+<th class="head text-left"><p></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td class="text-left"><p>GPU</p></td>
+<td class="text-left"><p>NVIDIA GeForce RTX 5070 Ti Laptop GPU, 12 GB</p></td>
+</tr>
+<tr class="row-odd"><td class="text-left"><p>CPU</p></td>
+<td class="text-left"><p>Intel Core Ultra 9 285H</p></td>
+</tr>
+<tr class="row-even"><td class="text-left"><p>Software</p></td>
+<td class="text-left"><p>Fedora Linux 44, Python 3.14, JAX 0.11.0 with CUDA 13</p></td>
+</tr>
+<tr class="row-odd"><td class="text-left"><p>JaxDEM</p></td>
+<td class="text-left"><p>commit <a class="reference external" href="https://github.com/cdelv/JaxDEM/commit/3dfc9d00"><code class="docutils literal notranslate"><span class="pre">3dfc9d0</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td class="text-left"><p>Precision</p></td>
+<td class="text-left"><p>single. The jamming example uses double.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The flocks, the crawling cells and the liquid near the glass transition ran on a desktop with an NVIDIA GeForce RTX 4090, 24 GB, and an Intel Core i9-13900KF, with Ubuntu 22.04, Python 3.12, JAX 0.9.2 with CUDA 12, and JaxDEM at commit <a class="reference external" href="https://github.com/cdelv/JaxDEM/commit/863e8a30"><code class="docutils literal notranslate"><span class="pre">863e8a3</span></code></a>. The liquid uses double precision.</p>
+<p>A time is the wall-clock time of the simulation loop, from the first time step to the last. It includes the JIT compilation and the transfer of the frames to the VTK writer. It does not include the construction of the initial state or the rendering of the animation. Each simulation ran alone on the GPU.</p>
+<p>The throughput next to a time is the number of spheres in the simulation, times the number of time steps, divided by the time of those steps. A batch counts the spheres of all its simulations. The count includes the fixed spheres of walls and floors, and each vertex of a mesh. This throughput does not include the compilation time.</p>
+</section>
+<section id="citing">
+<h2>Citing<a class="headerlink" href="#citing" title="Link to this heading">#</a></h2>
+<p>If you use JaxDEM in your research, cite the repository:</p>
+<div class="highlight-bibtex notranslate"><div class="highlight"><pre><span></span><span class="nc">@software</span><span class="p">{</span><span class="nl">jaxdem</span><span class="p">,</span>
+<span class="w">  </span><span class="na">author</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">{del Valle, Carlos Andres and McCraw, Marshall}</span><span class="p">,</span>
+<span class="w">  </span><span class="na">title</span><span class="w">  </span><span class="p">=</span><span class="w"> </span><span class="s">{{JaxDEM}: a discrete element method library in {JAX}}</span><span class="p">,</span>
+<span class="w">  </span><span class="na">url</span><span class="w">    </span><span class="p">=</span><span class="w"> </span><span class="s">{https://github.com/cdelv/JaxDEM}</span><span class="p">,</span>
+<span class="w">  </span><span class="na">year</span><span class="w">   </span><span class="p">=</span><span class="w"> </span><span class="s">{2025}</span><span class="p">,</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+</section>
+<section id="license">
+<h2>License<a class="headerlink" href="#license" title="Link to this heading">#</a></h2>
+<p>JaxDEM has the <a class="reference external" href="https://github.com/cdelv/JaxDEM/blob/main/LICENSE">BSD 3-Clause license</a>.</p>
+</section>
+<div class="toctree-wrapper compound">
+</div>
+<div class="toctree-wrapper compound">
+</div>
+<div class="toctree-wrapper compound">
+</div>
+<div class="toctree-wrapper compound">
+</div>
+<div class="toctree-wrapper compound">
+</div>
+</section>
+
+
+                </article>
+              
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+    <a class="right-next"
+       href="user_guide/index.html"
+       title="next page">
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">next</p>
+        <p class="prev-next-title">User guide</p>
+      </div>
+      <i class="fa-solid fa-angle-right"></i>
+    </a>
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+          </footer>
+        
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="_static/scripts/bootstrap.js?digest=90905a2f556bf617f1a9"></script>
+<script defer src="_static/scripts/pydata-sphinx-theme.js?digest=90905a2f556bf617f1a9"></script>
+
+  <footer class="bd-footer">
+<div class="bd-footer__inner bd-page-width">
+  
+    <div class="footer-items__start">
+      
+        <div class="footer-item">
+
+  <p class="sphinx-version">
+    Created using <a href="https://www.sphinx-doc.org/">Sphinx</a> 9.1.0.
+    <br/>
+  </p>
+</div>
+      
+    </div>
+  
+  
+  
+    <div class="footer-items__end">
+      
+        <div class="footer-item">
+<p class="theme-version">
+  <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.20.0.
+</p></div>
+      
+    </div>
+  
+</div>
+
+  </footer>
+  </body>
+</html>

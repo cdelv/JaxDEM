@@ -1,0 +1,28 @@
+jaxdem.utils.contacts
+=====================
+
+.. automodule:: jaxdem.utils.contacts
+
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+   
+      compute_contact_pressure
+      compute_contact_stress_tensor
+      compute_forces_and_virial
+      compute_fractional_overlap
+      count_contacts
+      count_sphere_contacts
+      get_contacts
+      get_group_contacts
+      get_rattler_ids
+      remove_rattlers
+   
+   .. rubric:: Classes
+
+   .. autosummary::
+   
+      ContactData
+      GroupContactData
+   

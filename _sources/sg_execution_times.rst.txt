@@ -1,0 +1,148 @@
+
+:orphan:
+
+.. _sphx_glr_sg_execution_times:
+
+
+Computation times
+=================
+**10:25.899** total execution time for 38 files **from all galleries**:
+
+.. container::
+
+  .. raw:: html
+
+    <style scoped>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/twitter-bootstrap/5.3.0/css/bootstrap.min.css" rel="stylesheet" />
+    <link href="https://cdn.datatables.net/1.13.6/css/dataTables.bootstrap5.min.css" rel="stylesheet" />
+    </style>
+    <script src="https://code.jquery.com/jquery-3.7.0.js"></script>
+    <script src="https://cdn.datatables.net/1.13.6/js/jquery.dataTables.min.js"></script>
+    <script src="https://cdn.datatables.net/1.13.6/js/dataTables.bootstrap5.min.js"></script>
+    <script type="text/javascript" class="init">
+    $(document).ready( function () {
+        $('table.sg-datatable').DataTable({order: [[1, 'desc']]});
+    } );
+    </script>
+
+  .. list-table::
+   :header-rows: 1
+   :class: table table-striped sg-datatable
+
+   * - Example
+     - Time
+     - Mem (MB)
+   * - :ref:`sphx_glr_auto_examples_multi_gpu_guide.py` (``../../examples/multi_gpu_guide.py``)
+     - 01:43.299
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_rotating_drum.py` (``../../examples/rotating_drum.py``)
+     - 01:10.526
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_facets_guide.py` (``../../examples/facets_guide.py``)
+     - 00:35.296
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_rigid_elastic_viscoplastic_loading.py` (``../../examples/rigid_elastic_viscoplastic_loading.py``)
+     - 00:31.026
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_trainer_checkpoint_guide.py` (``../../examples/trainer_checkpoint_guide.py``)
+     - 00:25.549
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_deformable_particle_guide.py` (``../../examples/deformable_particle_guide.py``)
+     - 00:21.496
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_intro_to_rl.py` (``../../examples/intro_to_rl.py``)
+     - 00:19.710
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_clump_jamming_dynamical_matrix_and_friction.py` (``../../examples/clump_jamming_dynamical_matrix_and_friction.py``)
+     - 00:19.542
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_collider_guide.py` (``../../examples/collider_guide.py``)
+     - 00:18.599
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_batched_policy_training_guide.py` (``../../examples/batched_policy_training_guide.py``)
+     - 00:17.278
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_clump_guide.py` (``../../examples/clump_guide.py``)
+     - 00:16.997
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_training_metrics_guide.py` (``../../examples/training_metrics_guide.py``)
+     - 00:16.282
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_vicsek_model.py` (``../../examples/vicsek_model.py``)
+     - 00:15.293
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_lees_edwards_shear.py` (``../../examples/lees_edwards_shear.py``)
+     - 00:14.786
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_clump_construction_pipeline.py` (``../../examples/clump_construction_pipeline.py``)
+     - 00:13.921
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_packing_analysis.py` (``../../examples/packing_analysis.py``)
+     - 00:13.817
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_dp_construction_pipeline.py` (``../../examples/dp_construction_pipeline.py``)
+     - 00:13.599
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_clump_surface_properties.py` (``../../examples/clump_surface_properties.py``)
+     - 00:13.429
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_environment_custom_policy.py` (``../../examples/environment_custom_policy.py``)
+     - 00:13.101
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_minimize_and_jam_spheres.py` (``../../examples/minimize_and_jam_spheres.py``)
+     - 00:12.879
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_soft_mode_rearrangement.py` (``../../examples/soft_mode_rearrangement.py``)
+     - 00:12.820
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_temperature_density_control.py` (``../../examples/temperature_density_control.py``)
+     - 00:12.796
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_sphere_jamming_rattlers_dynamical_matrix.py` (``../../examples/sphere_jamming_rattlers_dynamical_matrix.py``)
+     - 00:12.121
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_introduction.py` (``../../examples/introduction.py``)
+     - 00:09.211
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_infer_contact_stiffness.py` (``../../examples/infer_contact_stiffness.py``)
+     - 00:08.935
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_pufferlib_guide.py` (``../../examples/pufferlib_guide.py``)
+     - 00:08.626
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_force_model_guide.py` (``../../examples/force_model_guide.py``)
+     - 00:08.445
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_vtk_writer_guide.py` (``../../examples/vtk_writer_guide.py``)
+     - 00:08.239
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_batched_granular_experiments.py` (``../../examples/batched_granular_experiments.py``)
+     - 00:08.212
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_domain_guide.py` (``../../examples/domain_guide.py``)
+     - 00:06.740
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_checkpoint_guide.py` (``../../examples/checkpoint_guide.py``)
+     - 00:05.094
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_system_guide.py` (``../../examples/system_guide.py``)
+     - 00:04.843
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_state_guide.py` (``../../examples/state_guide.py``)
+     - 00:03.902
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_integrator_guide.py` (``../../examples/integrator_guide.py``)
+     - 00:03.841
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_custom_modules_guide.py` (``../../examples/custom_modules_guide.py``)
+     - 00:02.374
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_force_manager_guide.py` (``../../examples/force_manager_guide.py``)
+     - 00:02.175
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_materials_guide.py` (``../../examples/materials_guide.py``)
+     - 00:01.095
+     - 0.0
+   * - :ref:`sphx_glr_auto_examples_installation_guide.py` (``../../examples/installation_guide.py``)
+     - 00:00.000
+     - 0.0

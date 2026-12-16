@@ -1,0 +1,548 @@
+{
+  "title": "Trainer checkpoint guide",
+  "renderer": "ParaView",
+  "paraview_version": "6.2.0",
+  "manifest": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/scene.json",
+  "size": [
+    960,
+    600
+  ],
+  "camera": "xy",
+  "bounds": [
+    0.0,
+    46.79999923706055,
+    -2.5,
+    10.5,
+    -1.0,
+    1.0
+  ],
+  "poster_time": 0.639998853207,
+  "time_label": "t",
+  "native_times": [
+    0.639998853207
+  ],
+  "animation_times": [],
+  "fps": 8,
+  "end_hold_frames": 0,
+  "end_hold_seconds": 0.0,
+  "encoded_frame_count": 0,
+  "series": [
+    {
+      "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_00/batch_00000000_domain.pvd",
+      "kind": "domain",
+      "native_times": [
+        0.639998853207
+      ],
+      "source_points": 24,
+      "source_cells": 6,
+      "point_arrays": [
+        "Normals",
+        "TCoords"
+      ],
+      "representation": {
+        "offset": [
+          2.5,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 24,
+      "geometry_cells": 6
+    },
+    {
+      "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_00/batch_00000000_spheres.pvd",
+      "kind": "particles",
+      "native_times": [
+        0.639998853207
+      ],
+      "source_points": 4,
+      "source_cells": 0,
+      "point_arrays": [
+        "pos_c",
+        "pos_p",
+        "vel",
+        "force",
+        "ang_vel",
+        "torque",
+        "rad",
+        "volume",
+        "mass",
+        "inertia",
+        "clump_id",
+        "bond_id",
+        "mat_id",
+        "species_id",
+        "fixed",
+        "facet_id",
+        "facet_vertices",
+        "q.xyz",
+        "q.w"
+      ],
+      "representation": {
+        "color_by": "rad",
+        "color": [
+          0.12,
+          0.48,
+          0.72
+        ],
+        "offset": [
+          2.5,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 5768,
+      "geometry_cells": 11520
+    },
+    {
+      "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_01/batch_00000000_domain.pvd",
+      "kind": "domain",
+      "native_times": [
+        0.639998853207
+      ],
+      "source_points": 24,
+      "source_cells": 6,
+      "point_arrays": [
+        "Normals",
+        "TCoords"
+      ],
+      "representation": {
+        "offset": [
+          19.400000000000002,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 24,
+      "geometry_cells": 6
+    },
+    {
+      "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_01/batch_00000000_spheres.pvd",
+      "kind": "particles",
+      "native_times": [
+        0.639998853207
+      ],
+      "source_points": 4,
+      "source_cells": 0,
+      "point_arrays": [
+        "pos_c",
+        "pos_p",
+        "vel",
+        "force",
+        "ang_vel",
+        "torque",
+        "rad",
+        "volume",
+        "mass",
+        "inertia",
+        "clump_id",
+        "bond_id",
+        "mat_id",
+        "species_id",
+        "fixed",
+        "facet_id",
+        "facet_vertices",
+        "q.xyz",
+        "q.w"
+      ],
+      "representation": {
+        "color_by": "rad",
+        "color": [
+          0.88,
+          0.46,
+          0.12
+        ],
+        "offset": [
+          19.400000000000002,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 5768,
+      "geometry_cells": 11520
+    },
+    {
+      "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_02/batch_00000000_domain.pvd",
+      "kind": "domain",
+      "native_times": [
+        0.639998853207
+      ],
+      "source_points": 24,
+      "source_cells": 6,
+      "point_arrays": [
+        "Normals",
+        "TCoords"
+      ],
+      "representation": {
+        "offset": [
+          36.300000000000004,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 24,
+      "geometry_cells": 6
+    },
+    {
+      "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_02/batch_00000000_spheres.pvd",
+      "kind": "particles",
+      "native_times": [
+        0.639998853207
+      ],
+      "source_points": 4,
+      "source_cells": 0,
+      "point_arrays": [
+        "pos_c",
+        "pos_p",
+        "vel",
+        "force",
+        "ang_vel",
+        "torque",
+        "rad",
+        "volume",
+        "mass",
+        "inertia",
+        "clump_id",
+        "bond_id",
+        "mat_id",
+        "species_id",
+        "fixed",
+        "facet_id",
+        "facet_vertices",
+        "q.xyz",
+        "q.w"
+      ],
+      "representation": {
+        "color_by": "rad",
+        "color": [
+          0.23,
+          0.63,
+          0.42
+        ],
+        "offset": [
+          36.300000000000004,
+          0.0,
+          0.0
+        ]
+      },
+      "geometry_points": 5768,
+      "geometry_cells": 11520
+    }
+  ],
+  "outputs": {
+    "scene.png": 25242
+  },
+  "example": "trainer_checkpoint_guide.py",
+  "example_sha256": "fd509419040011851f0711deb899db64c3aa9bf332a43da90f703063db3daca5",
+  "library_revision": "7f5b645e933fac9cafba8716ed7b7cd36f359191",
+  "library_sha256": "71a0ec3a56ffa108e393ecd7194b7c4f2f8cf0a8fdcc05379d394c63e9003420",
+  "media_seconds": 4.484,
+  "simulation": {
+    "slug": "trainer_checkpoint_guide",
+    "source": "Current example State/System snapshots via VTKWriter; derived diagnostics via native VTK",
+    "groups": [
+      {
+        "label": "Replica (0,)",
+        "source_frames": 1,
+        "exported_frames": 1,
+        "selected_indices": [
+          0
+        ],
+        "particle_rows": [
+          4
+        ],
+        "source_step_counts": [
+          320
+        ],
+        "source_times": [
+          0.6399988532066345
+        ],
+        "collection_times": [
+          0.6399988532066345
+        ],
+        "offset": [
+          2.5,
+          0.0,
+          0.0
+        ],
+        "geometry_only_system": false
+      },
+      {
+        "label": "Replica (1,)",
+        "source_frames": 1,
+        "exported_frames": 1,
+        "selected_indices": [
+          0
+        ],
+        "particle_rows": [
+          4
+        ],
+        "source_step_counts": [
+          320
+        ],
+        "source_times": [
+          0.6399988532066345
+        ],
+        "collection_times": [
+          0.6399988532066345
+        ],
+        "offset": [
+          19.400000000000002,
+          0.0,
+          0.0
+        ],
+        "geometry_only_system": false
+      },
+      {
+        "label": "Replica (2,)",
+        "source_frames": 1,
+        "exported_frames": 1,
+        "selected_indices": [
+          0
+        ],
+        "particle_rows": [
+          4
+        ],
+        "source_step_counts": [
+          320
+        ],
+        "source_times": [
+          0.6399988532066345
+        ],
+        "collection_times": [
+          0.6399988532066345
+        ],
+        "offset": [
+          36.300000000000004,
+          0.0,
+          0.0
+        ],
+        "geometry_only_system": false
+      }
+    ],
+    "geometry": [
+      {
+        "label": "Replica (0,)",
+        "kind": "domain",
+        "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_00/batch_00000000_domain.pvd",
+        "point_arrays": [
+          "Normals",
+          "TCoords"
+        ],
+        "frames": [
+          {
+            "time": 0.639998853207,
+            "points": 24,
+            "cells": 6,
+            "bounds": [
+              -2.5,
+              10.5,
+              -2.5,
+              10.5,
+              0.0,
+              0.0
+            ],
+            "bytes": 3078,
+            "physical_summary": {}
+          }
+        ]
+      },
+      {
+        "label": "Replica (0,)",
+        "kind": "particles",
+        "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_00/batch_00000000_spheres.pvd",
+        "point_arrays": [
+          "pos_c",
+          "pos_p",
+          "vel",
+          "force",
+          "ang_vel",
+          "torque",
+          "rad",
+          "volume",
+          "mass",
+          "inertia",
+          "clump_id",
+          "bond_id",
+          "mat_id",
+          "species_id",
+          "fixed",
+          "facet_id",
+          "facet_vertices",
+          "q.xyz",
+          "q.w"
+        ],
+        "frames": [
+          {
+            "time": 0.639998853207,
+            "points": 4,
+            "cells": 0,
+            "bounds": [
+              0.4253983199596405,
+              9.402875900268555,
+              -0.7390205264091492,
+              7.076024532318115,
+              0.0,
+              0.0
+            ],
+            "bytes": 6526,
+            "physical_summary": {
+              "radius_min": 1.0,
+              "radius_max": 1.0,
+              "speed_max": 0.15872718393802643,
+              "force_norm_max": 0.7812266945838928
+            }
+          }
+        ]
+      },
+      {
+        "label": "Replica (1,)",
+        "kind": "domain",
+        "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_01/batch_00000000_domain.pvd",
+        "point_arrays": [
+          "Normals",
+          "TCoords"
+        ],
+        "frames": [
+          {
+            "time": 0.639998853207,
+            "points": 24,
+            "cells": 6,
+            "bounds": [
+              -2.5,
+              10.5,
+              -2.5,
+              10.5,
+              0.0,
+              0.0
+            ],
+            "bytes": 3078,
+            "physical_summary": {}
+          }
+        ]
+      },
+      {
+        "label": "Replica (1,)",
+        "kind": "particles",
+        "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_01/batch_00000000_spheres.pvd",
+        "point_arrays": [
+          "pos_c",
+          "pos_p",
+          "vel",
+          "force",
+          "ang_vel",
+          "torque",
+          "rad",
+          "volume",
+          "mass",
+          "inertia",
+          "clump_id",
+          "bond_id",
+          "mat_id",
+          "species_id",
+          "fixed",
+          "facet_id",
+          "facet_vertices",
+          "q.xyz",
+          "q.w"
+        ],
+        "frames": [
+          {
+            "time": 0.639998853207,
+            "points": 4,
+            "cells": 0,
+            "bounds": [
+              -1.2134976387023926,
+              7.992288589477539,
+              -0.37039363384246826,
+              7.372710227966309,
+              0.0,
+              0.0
+            ],
+            "bytes": 6534,
+            "physical_summary": {
+              "radius_min": 1.0,
+              "radius_max": 1.0,
+              "speed_max": 0.20722229778766632,
+              "force_norm_max": 1.4745264053344727
+            }
+          }
+        ]
+      },
+      {
+        "label": "Replica (2,)",
+        "kind": "domain",
+        "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_02/batch_00000000_domain.pvd",
+        "point_arrays": [
+          "Normals",
+          "TCoords"
+        ],
+        "frames": [
+          {
+            "time": 0.639998853207,
+            "points": 24,
+            "cells": 6,
+            "bounds": [
+              -2.5,
+              10.5,
+              -2.5,
+              10.5,
+              0.0,
+              0.0
+            ],
+            "bytes": 3078,
+            "physical_summary": {}
+          }
+        ]
+      },
+      {
+        "label": "Replica (2,)",
+        "kind": "particles",
+        "path": "/tmp/jaxdem-media-trainer_checkpoint_guide-nx1z4isp/vtk/group_02/batch_00000000_spheres.pvd",
+        "point_arrays": [
+          "pos_c",
+          "pos_p",
+          "vel",
+          "force",
+          "ang_vel",
+          "torque",
+          "rad",
+          "volume",
+          "mass",
+          "inertia",
+          "clump_id",
+          "bond_id",
+          "mat_id",
+          "species_id",
+          "fixed",
+          "facet_id",
+          "facet_vertices",
+          "q.xyz",
+          "q.w"
+        ],
+        "frames": [
+          {
+            "time": 0.639998853207,
+            "points": 4,
+            "cells": 0,
+            "bounds": [
+              0.005438629072159529,
+              7.327559471130371,
+              -0.6509696245193481,
+              8.785037994384766,
+              0.0,
+              0.0
+            ],
+            "bytes": 6522,
+            "physical_summary": {
+              "radius_min": 1.0,
+              "radius_max": 1.0,
+              "speed_max": 0.24583829939365387,
+              "force_norm_max": 1.5809152126312256
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
