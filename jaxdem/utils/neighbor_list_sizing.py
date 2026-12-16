@@ -384,9 +384,20 @@ def estimate_neighbor_capacity(
     )
     if not bool(relaxed.converged):
         reason = TerminationReason(int(relaxed.reason)).name
+        # The largest bounding sphere has a radius of one here. In a periodic
+        # box shorter than two of its diameters, two such spheres can overlap
+        # at each position that the nearest image allows.
+        short_box = ""
+        if n_bodies > 1 and float(jnp.min(box)) < 4.0:
+            short_box = (
+                f" The probe box is {float(jnp.min(box)) / 2:.3g} diameters of "
+                "the largest bounding sphere on its shortest side. Below two "
+                "diameters the bounding spheres can overlap at each position. "
+                "Use a lower packing_fraction or more bodies."
+            )
         raise RuntimeError(
             f"Bounding-sphere relaxation failed: {reason} after {int(relaxed.steps)} "
-            f"steps (force_max={float(relaxed.info.force_max):.6g})."
+            f"steps (force_max={float(relaxed.info.force_max):.6g}).{short_box}"
         )
 
     probe_box = box * length_unit
