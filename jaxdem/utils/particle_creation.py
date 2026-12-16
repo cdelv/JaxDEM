@@ -1320,6 +1320,13 @@ def create_dp_container(
     el_per_edge = (
         el_b[edges_id] if (el_b is not None and edges_id is not None) else el_b
     )
+    # The model numbers the bodies that have elements 0, 1, ... in the order
+    # of their ids. A body with no element, like a free sphere, has no content.
+    ec_per_body = (
+        ec_b[jnp.unique(elements_id)]
+        if (ec_b is not None and elements_id is not None)
+        else ec_b
+    )
 
     container: Any = DeformableParticleModel.Create(
         vertices=state.pos,
@@ -1329,7 +1336,7 @@ def create_dp_container(
         element_adjacency=element_adjacency,
         initial_bendings=initial_bending,
         em=em_per_elem,
-        ec=ec_b,
+        ec=ec_per_body,
         eb=eb_per_adj,
         el=el_per_edge,
         gamma=gamma_per_elem,
