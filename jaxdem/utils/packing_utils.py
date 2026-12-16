@@ -209,7 +209,9 @@ def quasistatic_compress_to_packing_fraction(
         values are more quasistatic (and cost more). 1e-3 is a reasonable
         default for dense compressions.
     phi_tolerance
-        Absolute tolerance on the terminal packing fraction.
+        Absolute tolerance on the terminal packing fraction. It is at least
+        8 machine epsilons of the state's precision times ``target_phi``,
+        which is 6e-7 in single precision for a target of 0.62.
     force_tol, torque_tol
         Absolute force and torque tolerances for mechanical relaxation.
     max_n_min_steps_per_outer
@@ -280,6 +282,10 @@ def quasistatic_compress_to_packing_fraction(
         except ImportError:
             pass
 
+    # The packing fraction of a state cannot be set closer than a few
+    # roundings of its precision, which is above 1e-10 in single precision.
+    eps = float(jnp.finfo(state.pos_c.dtype).eps)  # type: ignore[no-untyped-call]
+    phi_tolerance = max(phi_tolerance, 8.0 * eps * float(target_phi))
     steps = 0
     reason = CompressionReason.MAX_STEPS
     for _ in iter_range:

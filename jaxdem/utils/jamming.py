@@ -353,11 +353,13 @@ def _bisect_jamming(
         high_value = jnp.where(above, value, high_value)
         high_info = jax.lax.cond(above, lambda: info, lambda: high_info)
         bracketed = (lo > 0) & (hi > 0)
-        phi_converged = (hi / lo - 1.0) <= packing_fraction_tolerance
-        in_band = high_value <= band_factor * tol
-        done = valid & bracketed & phi_converged & in_band
         next_phi = jnp.where(hi > 0, 0.5 * (lo + hi), lo + packing_fraction_increment)
         exhausted = bracketed & ((next_phi == lo) | (next_phi == hi))
+        # No number is left between the two bounds: the bracket is as narrow
+        # as the precision allows, which single precision reaches before 1e-10.
+        phi_converged = ((hi / lo - 1.0) <= packing_fraction_tolerance) | exhausted
+        in_band = high_value <= band_factor * tol
+        done = valid & bracketed & phi_converged & in_band
         status = jnp.where(
             ~valid,
             2,
@@ -530,8 +532,9 @@ def jam_bisection(
     as the midpoint of the two bounds. Rescale the stored state at the lower
     bound to create each trial, preserving body sizes and box aspect ratio.
     Accept the stored state at the upper bound when
-    ``phi_hi / phi_lo - 1 <= packing_fraction_tolerance`` and its value is
-    at most ``band_factor * tol``.
+    ``phi_hi / phi_lo - 1 <= packing_fraction_tolerance``, or no number of the
+    precision lies between the two bounds, and its value is at most
+    ``band_factor * tol``.
 
     Parameters
     ----------
