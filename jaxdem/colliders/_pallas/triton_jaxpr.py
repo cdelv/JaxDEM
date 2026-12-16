@@ -1038,7 +1038,11 @@ def _eval_eqns(
                             x.is_bool,
                         )
                         if isinstance(x, _MemView)
-                        else _RegTensor(x.dtype, x.lanes[step])
+                        # The slice keeps an object array for a 1-D ``x``:
+                        # ``x.lanes[step]`` would be the bare JAX value.
+                        else _RegTensor(
+                            x.dtype, x.lanes[step : step + 1].reshape(x.shape[1:])
+                        )
                         for x in xs_args
                     ]
                     step_outs = _eval_subjaxpr(
