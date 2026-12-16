@@ -122,11 +122,16 @@ class ReflectDomain(Domain):
 
         **Several Spheres on One Wall**
 
-        Two or more spheres of a body can be equally deep past a wall, as for
-        a body that lands flat. They act as one contact at their mean position:
+        Two or more spheres of a body can be past a wall in the same step, as
+        for a body that lands flat or that lies on the wall. The spheres that
+        move toward the wall act as one contact at their mean position:
         :math:`\vec{r}_{p}` and :math:`\vec{v}_{contact}` are the means over
-        those spheres. An impulse for each sphere alone is too weak, because
-        their torques cancel.
+        those spheres, and the collision time is the earliest of theirs. An
+        impulse for each sphere alone is too weak, because their torques
+        cancel. An impulse for the deepest sphere only lets the other spheres
+        go deeper while they wait. A sphere that moves away from the wall gets
+        no impulse. If a body is past the two opposite walls of one axis, the
+        wall with the deeper sphere acts in that step.
 
         **Several Walls in One Step**
 
@@ -217,55 +222,46 @@ class ReflectDomain(Domain):
         def _apply_body(
             *, is_clumped: bool
         ) -> tuple[jax.Array, jax.Array, Quaternion, jax.Array]:
-            if is_clumped:
-                hit = jnp.any((over_lo > 0.0) | (over_hi > 0.0), axis=-1)
-                hit_cid = jnp.where(hit, state.clump_id, state.N)
-                body_over = jnp.maximum(
-                    0.0,
-                    jax.ops.segment_max(
-                        jnp.concatenate((over_lo, over_hi), axis=-1),
-                        hit_cid,
-                        num_segments=state.N,
-                    )[state.clump_id],
-                )
-                max_lo = body_over[..., : state.dim]
-                max_hi = body_over[..., state.dim :]
-            else:
-                max_lo = over_lo
-                max_hi = over_hi
-
             inv_mass = 1.0 / state.mass
             inv_inertia = 1.0 / state.inertia
 
             if state.dim == 3:
-                qw = state.q.w[..., 0]
-                qx, qy, qz = (
-                    state.q.xyz[..., 0],
-                    state.q.xyz[..., 1],
-                    state.q.xyz[..., 2],
-                )
                 i0, i1, i2 = (
                     inv_inertia[..., 0],
                     inv_inertia[..., 1],
                     inv_inertia[..., 2],
                 )
 
-                r00 = 1.0 - 2.0 * (qy * qy + qz * qz)
-                r01 = 2.0 * (qx * qy - qw * qz)
-                r02 = 2.0 * (qx * qz + qw * qy)
-                r10 = 2.0 * (qx * qy + qw * qz)
-                r11 = 1.0 - 2.0 * (qx * qx + qz * qz)
-                r12 = 2.0 * (qy * qz - qw * qx)
-                r20 = 2.0 * (qx * qz - qw * qy)
-                r21 = 2.0 * (qy * qz + qw * qx)
-                r22 = 1.0 - 2.0 * (qx * qx + qy * qy)
+                def lab_axes(
+                    q: Quaternion,
+                ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], ...]:
+                    """The lab axes in the frame of each body: the rows of its rotation matrix."""
+                    qw = q.w[..., 0]
+                    qx, qy, qz = q.xyz[..., 0], q.xyz[..., 1], q.xyz[..., 2]
+                    return (
+                        (
+                            1.0 - 2.0 * (qy * qy + qz * qz),
+                            2.0 * (qx * qy - qw * qz),
+                            2.0 * (qx * qz + qw * qy),
+                        ),
+                        (
+                            2.0 * (qx * qy + qw * qz),
+                            1.0 - 2.0 * (qx * qx + qz * qz),
+                            2.0 * (qy * qz - qw * qx),
+                        ),
+                        (
+                            2.0 * (qx * qz - qw * qy),
+                            2.0 * (qy * qz + qw * qx),
+                            1.0 - 2.0 * (qx * qx + qy * qy),
+                        ),
+                    )
 
-                normals = ((r00, r01, r02), (r10, r11, r12), (r20, r21, r22))
+                (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = lab_axes(state.q)
 
-                def rot_denom(lever: jax.Array) -> jax.Array:
+                def rot_denom(lever: jax.Array, q: Quaternion) -> jax.Array:
                     """`(r x n) . I^-1 (r x n)` for one lever on each wall axis."""
                     out = []
-                    for axis, (nx, ny, nz) in enumerate(normals):
+                    for axis, (nx, ny, nz) in enumerate(lab_axes(q)):
                         lx, ly, lz = (lever[..., axis, k] for k in range(3))
                         cx = ly * nz - lz * ny
                         cy = lz * nx - lx * nz
@@ -274,25 +270,26 @@ class ReflectDomain(Domain):
                     return jnp.stack(out, axis=-1)
 
             else:
-                qw = state.q.w[..., 0]
-                qz = state.q.xyz[..., 2]
-                c = qw * qw - qz * qz
-                s = 2.0 * qw * qz
 
-                def rot_denom(lever: jax.Array) -> jax.Array:
+                def rot_denom(lever: jax.Array, q: Quaternion) -> jax.Array:
                     """`(r x n) . I^-1 (r x n)` for one lever on each wall axis."""
+                    qw = q.w[..., 0]
+                    qz = q.xyz[..., 2]
+                    c = qw * qw - qz * qz
+                    s = 2.0 * qw * qz
                     c0 = lever[..., 0, 0] * (-s) - lever[..., 0, 1] * c
                     c1 = lever[..., 1, 0] * c - lever[..., 1, 1] * s
                     return jnp.stack((c0 * c0, c1 * c1), axis=-1) * inv_inertia
 
             def one_contact(
-                mask: jax.Array,
+                mask: jax.Array, q: Quaternion
             ) -> tuple[jax.Array, Callable[[jax.Array], jax.Array], jax.Array]:
                 """Share, mean and impulse denominator for the members in `mask`.
 
                 The members of a body that meet a wall together act as one
                 contact at their mean position. An impulse for each member
-                alone is too weak, because their torques cancel.
+                alone is too weak, because their torques cancel. `q` is the
+                orientation of the bodies.
                 """
                 if is_clumped:
                     count = jax.ops.segment_sum(
@@ -317,14 +314,8 @@ class ReflectDomain(Domain):
                         state.pos_p[..., None, :], (*mask.shape, state.dim)
                     )
                 )
-                denom = inv_mass[..., None] + rot_denom(lever)
+                denom = inv_mass[..., None] + rot_denom(lever, q)
                 return share, mean, jnp.where(denom == 0.0, 1.0, denom)
-
-            delta = jnp.maximum(max_lo, max_hi)
-            is_deepest_lo = (over_lo > 0) * (over_lo == max_lo)
-            is_deepest_hi = (over_hi > 0) * (over_hi == max_hi)
-            wall_sign = is_deepest_lo.astype(float) - is_deepest_hi.astype(float)
-            active_mask = jnp.abs(wall_sign)
 
             acc_clump = state.force * inv_mass[..., None]
             v_contact_step = end_velocity(
@@ -368,9 +359,46 @@ class ReflectDomain(Domain):
                 alpha_rot = state.torque * inv_inertia
 
             acc_contact = acc_clump + cross_3X3D_1X2D(alpha_rot, pos_p_lab)
+            # A wall acts on all the members of a body that are past it and
+            # move into it, as one contact. With the deepest member only, the
+            # other members go deeper each step while they wait, and a body
+            # that rocks on an elastic floor sinks through it.
+            own_sign = (over_lo > 0).astype(float) - (over_hi > 0).astype(float)
             alpha = verlet_collision_fraction(
-                v_contact_step, acc_contact, delta, wall_sign, system.dt
+                v_contact_step,
+                acc_contact,
+                jnp.maximum(over_lo, over_hi),
+                own_sign,
+                system.dt,
             )
+            closes = (
+                v_contact_step + (alpha - 1.0) * system.dt * acc_contact
+            ) * own_sign < 0.0
+            close_lo = jnp.where(closes, over_lo, 0.0)
+            close_hi = jnp.where(closes, over_hi, 0.0)
+            if is_clumped:
+                hit = jnp.any((close_lo > 0.0) | (close_hi > 0.0), axis=-1)
+                hit_cid = jnp.where(hit, state.clump_id, state.N)
+                body_over = jnp.maximum(
+                    0.0,
+                    jax.ops.segment_max(
+                        jnp.concatenate((close_lo, close_hi), axis=-1),
+                        hit_cid,
+                        num_segments=state.N,
+                    )[state.clump_id],
+                )
+                max_lo = body_over[..., : state.dim]
+                max_hi = body_over[..., state.dim :]
+            else:
+                max_lo = close_lo
+                max_hi = close_hi
+            # One wall of an axis acts on a body in a step: the one with the
+            # deeper member. The two walls together are not one contact.
+            lo_acts = max_lo >= max_hi
+            acts_lo = (close_lo > 0) * lo_acts
+            acts_hi = (close_hi > 0) * ~lo_acts
+            wall_sign = acts_lo.astype(float) - acts_hi.astype(float)
+            active_mask = jnp.abs(wall_sign)
             # A wall impulse acts along its own axis only, so each axis keeps
             # its own collision time.
             alpha = jnp.where(active_mask > 0, alpha, 1.0)
@@ -388,7 +416,7 @@ class ReflectDomain(Domain):
 
             dt_factor = (alpha_clump_flat - 1.0) * system.dt
             v_contact = v_contact_step + dt_factor * acc_contact
-            weight, mean, denom = one_contact(active_mask)
+            weight, mean, denom = one_contact(active_mask, state.q)
 
             def kick(
                 j: jax.Array, q: Quaternion, lever: jax.Array
@@ -476,13 +504,17 @@ class ReflectDomain(Domain):
             left = jnp.maximum(
                 0.0, jnp.where(wall_sign > 0, lo - pos_out, pos_out - hi)
             )
-            approach = jnp.minimum(
-                0.0, (vel_out + cross_3X3D_1X2D(ang_vel_out, lever)) * wall_sign
-            )
             again = active_mask * closing_mask * (left > 0.0)
-            share, mean, denom = one_contact(again * (e < 1.0))
+            share, mean, denom = one_contact(again * (e < 1.0), q_out)
+            # The members of a contact stop as one contact. A member that
+            # moves into the wall while their mean leaves it is a spin, and
+            # an impulse that stops this member alone adds energy.
+            approach = jnp.minimum(
+                0.0,
+                mean((vel_out + cross_3X3D_1X2D(ang_vel_out, lever)) * wall_sign),
+            )
             stop = share * wall_sign / denom
-            dv_rest, d_omega_rest = kick(-mean(approach) * stop, q_out, lever)
+            dv_rest, d_omega_rest = kick(-approach * stop, q_out, lever)
             move, turn = kick(mean(left) * stop, q_out, lever)
             vel_out = vel_out + dv_rest
             pos_c_out = pos_c_out + move
