@@ -238,6 +238,14 @@ def pair_non_bonded_hessian(
     A force model whose pair energy reads a particle outside the pair, such as
     a contact with a facet, raises NotImplementedError: a pair block cannot
     hold those terms. This holds for each Hessian function of this module.
+
+    For a law with contact history, such as ``cundallstrack``, the energy is
+    the one the law defines: the normal energy plus the energy of the stored
+    tangential spring, which a displacement turns to the new contact normal
+    and does not stretch. The blocks are the Hessian of that energy. They are
+    not the tangent stiffness of the frictional contact: the tangential
+    stiffness of the law is not in them, and a tangential term can be
+    negative. This also holds for each Hessian function of this module.
     """
     system, pairs, directions, histories = _hessian_pairs(state, system)
     blocks = _pair_blocks(state, system, pairs, directions, histories, clumps=False)

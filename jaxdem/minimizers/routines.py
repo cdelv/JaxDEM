@@ -480,7 +480,13 @@ def minimize(
     force_tol : float, optional
         Absolute tolerance on the maximum Euclidean force norm over free
         bodies. AD objectives use their body-position gradient instead.
-        Defaults to ``1e-12``.
+        Defaults to ``1e-12``. That default needs double precision
+        (``jax.config.update("jax_enable_x64", True)``). In single precision
+        a position holds about 7 digits, so the force residual of a packing
+        with contacts stays near ``1e-7`` times the contact stiffness times
+        the box length. Such a packing does not reach the default: the run
+        uses all of ``max_steps`` and reports that it did not converge. Give
+        a tolerance that the precision can reach.
     torque_tol : float or None, optional
         Absolute tolerance on the maximum Euclidean torque norm over free
         bodies. AD objectives use their world angular gradient instead.

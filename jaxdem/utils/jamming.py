@@ -570,7 +570,10 @@ def jam_bisection(
         Recognized keys are ``max_steps``, ``force_tol``, and ``torque_tol``.
         Omitted keys use ``max_steps=100_000_000``, ``force_tol=1e-14``, and
         ``torque_tol=1e-14``. ``torque_tol=None`` uses the numerical value of
-        ``force_tol``. Every value must be a concrete Python object.
+        ``force_tol``. Every value must be a concrete Python object. These
+        defaults need double precision. In single precision a jammed trial
+        cannot reach them and uses all of ``max_steps``: give tolerances
+        that the precision can reach.
     return_info : bool, optional
         Return ``(result, info)`` when true; otherwise return ``result``.
 
@@ -818,7 +821,9 @@ def jam_band(
         Arguments forwarded to :meth:`System.minimize <jaxdem.system.System.minimize>` for every trial.
         Recognized keys are ``max_steps``, ``force_tol``, and ``torque_tol``.
         Omitted keys use ``max_steps=100_000_000``, ``force_tol=1e-14``, and
-        ``torque_tol=1e-14``.
+        ``torque_tol=1e-14``. These defaults need double precision. In single
+        precision a jammed trial cannot reach them and uses all of
+        ``max_steps``: give tolerances that the precision can reach.
     return_info : bool, optional
         Return ``(result, info)`` when true; otherwise return ``result``.
 
