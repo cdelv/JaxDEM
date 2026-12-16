@@ -22,6 +22,20 @@ if TYPE_CHECKING:
     from ..system import System
 
 
+def _read_pvd(path: Path) -> dict[int, float]:
+    """Step count and time of each frame that a ``.pvd`` lists and that exists."""
+    frames: dict[int, float] = {}
+    try:
+        for entry in ET.parse(path).findall(".//DataSet"):
+            file = path.parent / entry.attrib["file"]
+            if file.exists():
+                step = file.stem.rpartition("_")[2]
+                frames[int(step)] = float(entry.attrib["timestep"])
+    except (OSError, ET.ParseError, KeyError, ValueError):
+        pass  # No collection, or not one of this writer: start a new one.
+    return frames
+
+
 @dataclass
 class VTKWriter(BaseAsyncWriter):
     """
@@ -84,6 +98,12 @@ class VTKWriter(BaseAsyncWriter):
     batch with the same step count (for example the frames of a
     minimization, which does not advance the step count) have the same file
     name: the later frame replaces the earlier one.
+
+    A writer on a directory that holds the ``.pvd`` of an earlier writer
+    (``clean=False``) keeps the earlier frames in the collection up to the
+    first step count that it saves. A run that continues adds its frames; a
+    run that starts again at an earlier step count replaces the frames from
+    that step count on.
     """
 
     writers: list[str] = field(default_factory=list)
@@ -103,6 +123,9 @@ class VTKWriter(BaseAsyncWriter):
 
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _manifest: dict[str, dict[str, dict[int, float]]] = field(
+        default_factory=dict, init=False
+    )
+    _earlier: dict[tuple[str, str], dict[int, float]] = field(
         default_factory=dict, init=False
     )
 
@@ -137,6 +160,7 @@ class VTKWriter(BaseAsyncWriter):
         BaseAsyncWriter.__post_init__(self)
         self._lock = threading.Lock()
         self._manifest = {}
+        self._earlier = {}
 
     def save(
         self,
@@ -304,6 +328,15 @@ class VTKWriter(BaseAsyncWriter):
         """
         with self._lock:
             data = self._manifest[batch_str][writer_name]
+            pvd_path = self.directory / f"{batch_str}_{writer_name}.pvd"
+            # The frames of an earlier writer on this directory stay in the
+            # collection up to the first step count of this writer.
+            key = (batch_str, writer_name)
+            if key not in self._earlier:
+                self._earlier[key] = _read_pvd(pvd_path)
+            first = min(data)
+            earlier = {s: t for s, t in self._earlier[key].items() if s < first}
+            data = earlier | data
             frames = sorted(data.keys())
             root = ET.Element("VTKFile", type="Collection", version="0.1")
             coll = ET.SubElement(root, "Collection")
@@ -315,5 +348,4 @@ class VTKWriter(BaseAsyncWriter):
                     timestep=format(data[f], ".12g"),
                     file=rel_file.as_posix(),
                 )
-            pvd_path = self.directory / f"{batch_str}_{writer_name}.pvd"
             ET.ElementTree(root).write(pvd_path, encoding="utf-8", xml_declaration=True)
