@@ -372,6 +372,9 @@ class System:
             needed.
         dt : ArrayLike, optional
             The scalar global simulation time step, including a traced JAX scalar.
+            The default minimizer takes a copy of ``dt`` as static configuration:
+            see ``minimizer_kw`` for a traced ``dt`` and for systems that differ
+            in ``dt``.
         linear_integrator_type : str or None, optional
             The registered type string for the :class:`jaxdem.integrators.LinearIntegrator`
             used to evolve translational degrees of freedom. ``None`` (or the
@@ -451,7 +454,15 @@ class System:
         minimizer_kw : Dict[str, Any] or None, optional
             Keyword arguments passed to ``minimizer``. If the minimizer's
             signature accepts a ``dt`` parameter and none is given here, the
-            method passes the system ``dt`` automatically.
+            method passes the system ``dt`` automatically. These arguments are
+            static configuration of the system and not numeric leaves. So
+            :meth:`System.stack <jaxdem.system.System.stack>` refuses two
+            systems whose ``dt`` differ, and a system created with a traced
+            ``dt`` (inside ``jax.jit`` or ``jax.vmap``) cannot run
+            :meth:`System.minimize <jaxdem.system.System.minimize>`, unless
+            you pass the same Python number in each case, for example
+            ``minimizer_kw={"dt": 1e-3}``. A later change of ``system.dt`` does
+            not change the ``dt`` of the minimizer.
         target_fn : Callable, optional
             Custom objective ``(state, system) -> scalar`` minimized by
             :meth:`System.minimize <jaxdem.system.System.minimize>`. When ``None``, :meth:`System.minimize <jaxdem.system.System.minimize>`
