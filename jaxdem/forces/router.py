@@ -163,6 +163,10 @@ class ForceRouter(ForceModel):
                 entries.append((law, child_shape, offset, width))
                 offset += width
         has_history = history.shape[-1] > 0
+        # A law without torque sizes its zero torque from ``state.torque``,
+        # which holds extra channels in a virial pass. A law with torque
+        # returns the angular width. Keep that width for every law.
+        angular = 1 if pos.shape[-1] == 2 else 3
 
         if jnp.ndim(idx) == 0 and len(entries) > 1:
 
@@ -188,7 +192,7 @@ class ForceRouter(ForceModel):
                         quasistatic=quasistatic,
                     )
                     f_out = jnp.asarray(f, dtype=float)
-                    t_out = jnp.asarray(t, dtype=float)
+                    t_out = jnp.asarray(t, dtype=float)[..., :angular]
                     if not has_history or width == 0:
                         return f_out, t_out, history
                     nh_flat = nh.reshape((*history.shape[:-1], width)).astype(
@@ -237,7 +241,7 @@ class ForceRouter(ForceModel):
             )
 
             f_results.append(jnp.asarray(f, dtype=float))
-            t_results.append(jnp.asarray(t, dtype=float))
+            t_results.append(jnp.asarray(t, dtype=float)[..., :angular])
 
             if has_history and width > 0:
                 mask = (lo == a) & (hi == b)

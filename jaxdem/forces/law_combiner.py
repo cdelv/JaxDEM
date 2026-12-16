@@ -124,6 +124,10 @@ class LawCombiner(ForceModel):
                 history,
             )
         has_history = history.shape[-1] > 0
+        # A law without torque sizes its zero torque from ``state.torque``,
+        # which holds extra channels in a virial pass. A law with torque
+        # returns the angular width. Add the laws at that width.
+        angular = 1 if pos.shape[-1] == 2 else 3
         force: jax.Array | None = None
         torque: jax.Array | None = None
         new_histories: list[jax.Array] = []
@@ -145,6 +149,7 @@ class LawCombiner(ForceModel):
                 advance_history=advance_history,
                 quasistatic=quasistatic,
             )
+            t = t[..., :angular]
             force = f if force is None else force + f
             torque = t if torque is None else torque + t
             if has_history and width > 0:
