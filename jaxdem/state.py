@@ -1624,6 +1624,7 @@ class State:
         Notes
         -----
         - The method does not shift clump_ids, because the leading axis represents **time** (or another batch dimension), not new particles.
+        - The method pads `bond_id` and the extra facet incidences with -1 to the widest state.
 
         Example
         -------
@@ -1664,6 +1665,24 @@ class State:
         # ---------- concatenate every leaf -----------------------------
         extra_count = max(s.facet_ids_extra.shape[-1] for s in states)
         states = [State._pad_facet_incidences(s, extra_count) for s in states]
+        # Pad the bond lists to the widest one with -1, as merge does.
+        width = max(s.bond_id.shape[-1] for s in states)
+        states = [
+            (
+                s
+                if s.bond_id.shape[-1] == width
+                else dataclasses.replace(
+                    s,
+                    bond_id=jnp.pad(
+                        s.bond_id,
+                        ((0, 0),) * (s.bond_id.ndim - 1)
+                        + ((0, width - s.bond_id.shape[-1]),),
+                        constant_values=-1,
+                    ),
+                )
+            )
+            for s in states
+        ]
         if len({s.only_spheres for s in states}) > 1:
             states = [dataclasses.replace(s, only_spheres=False) for s in states]
         stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *states)
