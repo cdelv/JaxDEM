@@ -162,6 +162,16 @@ class State:
 
     The class is `final` and cannot be subclassed.
 
+    Derivatives: ``pos`` reads a stored copy of the rotated offsets
+    ``R(q) @ pos_p`` (the leaf ``_pos_p_rot``). An assignment or a
+    ``dataclasses.replace`` of ``q`` or ``pos_p`` refreshes that copy, and a
+    pytree rebuild keeps it. So ``jax.grad`` of a function with respect to a
+    whole `State` gives zero for ``q`` and ``pos_p``, and puts their part on
+    ``_pos_p_rot``. For these derivatives, differentiate with respect to
+    arrays and build the state inside the function with
+    ``dataclasses.replace(state, q=..., pos_p=...)``, or start the function
+    with ``state = dataclasses.replace(state)``.
+
     Example
     --------
     Creating a simple 2D state for 4 particles:
