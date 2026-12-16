@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 import itertools
 import math
+import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -325,9 +326,14 @@ def _compile_jaxpr(
     variant_indices: set[int],
     pack: ArgPack,
     ref_prefix: str,
+    label: str,
     aliases: dict[int, _InBinding] | None = None,
 ) -> CompiledJaxpr | None:
-    """Trace ``fn(*sample_args)``, validate via dry run, LICM-split, and pack live leaves."""
+    """Trace ``fn(*sample_args)``, validate via dry run, LICM-split, and pack live leaves.
+
+    ``label`` names the law or the domain in the warning for a dry run that
+    stops with an error of the interpreter.
+    """
     try:
         closed = jax.make_jaxpr(fn)(*sample_args)
     except Exception:
@@ -446,6 +452,17 @@ def _compile_jaxpr(
         jax.eval_shape(_dry_run)
     except _UnsupportedTritonOp:
         return None
+    except Exception as exc:
+        # An error of the interpreter is no error of the law: the Pure-JAX path
+        # runs each law that traces. The warning keeps the lost kernel visible.
+        first_line = str(exc).partition("\n")[0]
+        warnings.warn(
+            f"The Pallas Triton kernel is not used for {label}: its dry run "
+            f"stopped with {type(exc).__name__}: {first_line}. "
+            "The Pure-JAX path runs in its place.",
+            RuntimeWarning,
+        )
+        return None
     return compiled
 
 
@@ -524,6 +541,7 @@ def compile_force_spec(
             variant_indices={1, 2},
             pack=pack,
             ref_prefix="f_in",
+            label=type(force_model).__name__,
             aliases=aliases,
         )
     if compiled is None:
@@ -579,6 +597,7 @@ def compile_displacement_spec(
         variant_indices={0, 1},
         pack=pack,
         ref_prefix=ref_prefix,
+        label=type(system.domain).__name__,
     )
     if compiled is None:
         return None
