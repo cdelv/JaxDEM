@@ -89,7 +89,9 @@ def _make_q_base_3d(facing_dir: jax.Array, roll: float | jax.Array) -> Quaternio
     * ``facing_dir`` : unit vector on ``S^2`` (body-frame direction that should
       end up pointing *at* the central particle before the function applies
       the approach-direction quaternion).
-    * ``roll``       : rotation about the body-frame ``+X`` axis, in radians.
+    * ``roll``       : rotation about the facing axis, in radians. It acts
+      after the facing rotation, so ``facing_dir`` keeps pointing at the
+      central particle for each roll.
 
     The returned quaternion spans all of ``SO(3)`` as ``(facing_dir, roll)``
     ranges over ``S^2 x [0, 2 pi)`` (with the usual two-fold cover).
@@ -106,7 +108,7 @@ def _make_q_base_3d(facing_dir: jax.Array, roll: float | jax.Array) -> Quaternio
         w=jnp.cos(half)[..., None],
         xyz=jnp.stack([jnp.sin(half), zero, zero], axis=-1),
     )
-    return q_facing @ q_roll
+    return q_roll @ q_facing
 
 
 # --------------------------------------------------------------------------
@@ -663,7 +665,14 @@ def compute_surface_properties(
             f"n_rolls must be 1 in 2D (no roll degree of freedom); got {n_rolls}."
         )
 
-    # Merge with central as clump 0 and tracer as clump 1.
+    # Merge with central as clump 0 and tracer as clump 1. The merge keeps
+    # the ids of its first state, so each state gets the id 0 first.
+    central_state = dataclasses.replace(
+        central_state, clump_id=jnp.zeros_like(central_state.clump_id)
+    )
+    tracer_state = dataclasses.replace(
+        tracer_state, clump_id=jnp.zeros_like(tracer_state.clump_id)
+    )
     state = State.merge(central_state, tracer_state)
 
     r_central = _bounding_radius(state, _CENTRAL_ID)
