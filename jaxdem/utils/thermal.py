@@ -7,6 +7,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+import dataclasses
 import math
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable
@@ -403,8 +404,7 @@ def set_temperature(
         vel, ang_vel = draw(state, keys)
     else:
         vel, ang_vel = draw(state, key)
-    state.vel = vel
-    state.ang_vel = ang_vel
+    state = dataclasses.replace(state, vel=vel, ang_vel=ang_vel)
     return scale_to_temperature(
         state, target_temperature, can_rotate, subtract_drift, k_B
     )
@@ -462,12 +462,11 @@ def scale_to_temperature(
     else:
         vel = state.vel
 
-    old_vel = state.vel
-    state.vel = vel
-    temperature = compute_temperature(state, can_rotate, subtract_drift, k_B)
-    state.vel = old_vel
+    temperature = compute_temperature(
+        dataclasses.replace(state, vel=vel), can_rotate, subtract_drift, k_B
+    )
     scale = _temperature_scale(temperature, target_temperature)[..., None, None]
-    vel = jnp.where(free[..., None], vel * scale, old_vel)
+    vel = jnp.where(free[..., None], vel * scale, state.vel)
     # Angular velocities are scaled only when rotations participate in the
     # temperature; otherwise they are left untouched.
     ang_vel = jnp.where(
@@ -475,6 +474,5 @@ def scale_to_temperature(
         state.ang_vel * scale,
         state.ang_vel,
     )
-    state.vel = vel
-    state.ang_vel = ang_vel
-    return state
+    # A new state: the one of the caller keeps its velocities.
+    return dataclasses.replace(state, vel=vel, ang_vel=ang_vel)
