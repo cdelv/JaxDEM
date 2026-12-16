@@ -582,6 +582,10 @@ def minimize(
     final box, and the reported energy is the potential energy, not the
     enthalpy. The pressure is accumulated in the same collider pass as the
     forces.
+
+    Gravity and the custom forces of the force manager are not in this
+    pressure. With such forces the strain gradient is not the gradient of
+    ``U + P V``, and an optimizer with a line search can fail to converge.
     """
     if target_pressure is not None:
         from .pressure import minimize_at_pressure
