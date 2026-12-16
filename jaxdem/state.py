@@ -1379,7 +1379,8 @@ class State:
                 if s.dim != 0:
                     if s.dim != ref.dim:
                         raise ValueError("Dimension mismatch")
-                if s.batch_size != ref.batch_size:
+                # An empty state with no batch axis merges with each batch.
+                if s.pos_c.ndim > 2 and s.batch_size != ref.batch_size:
                     raise ValueError("Batch size mismatch")
             else:
                 if s.dim != ref.dim:
@@ -1425,8 +1426,10 @@ class State:
 
         # Single concatenation pass per leaf.
         def cat(*leaves: jax.Array) -> jax.Array:
-            # If we are merging bond_id (or any 2D/3D array where last dims mismatch), pad with -1
-            if leaves[0].ndim > 1 and len({a.shape[-1] for a in leaves}) > 1:
+            # If we are merging bond_id (or any array where the axis after the
+            # particle axis mismatches), pad with -1. The last axis of a scalar
+            # leaf of a batched state is the particle axis: no padding there.
+            if leaves[0].ndim >= pos_ndim and len({a.shape[-1] for a in leaves}) > 1:
                 max_w = max(a.shape[-1] for a in leaves)
                 leaves = tuple(
                     jnp.pad(
