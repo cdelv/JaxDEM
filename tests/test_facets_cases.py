@@ -233,6 +233,41 @@ def test_reflect_domain_with_facets():
     np.testing.assert_allclose(state_new.vel[3:6], 0.0)
 
 
+def _grown_triangle_center(vertices: np.ndarray, thickness: float) -> np.ndarray:
+    """Center of mass of a triangle grown by ``thickness``, in closed form.
+
+    The grown solid has three kinds of parts: a prism of height ``2 t`` over
+    the triangle, a half cylinder of radius ``t`` on each edge, and a wedge of
+    a ball of radius ``t`` at each corner. The center of a half cylinder is
+    ``4 t / (3 pi)`` outside its edge. A ball wedge with the dihedral angle
+    ``phi`` has the volume ``2 phi t**3 / 3`` and the first moment
+    ``pi t**4 sin(phi / 2) / 4`` along its outward bisector.
+    """
+    t = thickness
+    normal = np.cross(vertices[1] - vertices[0], vertices[2] - vertices[0])
+    area = 0.5 * np.linalg.norm(normal)
+    normal = normal / np.linalg.norm(normal)
+    volumes = [2 * t * area]
+    moments = [2 * t * area * vertices.mean(axis=0)]
+    for k in range(3):
+        a, b, opposite = vertices[k], vertices[(k + 1) % 3], vertices[(k + 2) % 3]
+        length = np.linalg.norm(b - a)
+        outward = np.cross(b - a, normal)
+        outward = outward / np.linalg.norm(outward)
+        outward = -outward if outward @ (opposite - a) > 0 else outward
+        half_cylinder = 0.5 * np.pi * t**2 * length
+        volumes.append(half_cylinder)
+        moments.append(half_cylinder * (0.5 * (a + b) + 4 * t / (3 * np.pi) * outward))
+        along_ab = (b - a) / length
+        along_ac = (opposite - a) / np.linalg.norm(opposite - a)
+        phi = np.pi - np.arccos(np.clip(along_ab @ along_ac, -1.0, 1.0))
+        bisector = -(along_ab + along_ac) / np.linalg.norm(along_ab + along_ac)
+        wedge = 2 * phi * t**3 / 3
+        volumes.append(wedge)
+        moments.append(wedge * a + 0.25 * np.pi * t**4 * np.sin(0.5 * phi) * bisector)
+    return np.sum(moments, axis=0) / np.sum(volumes)
+
+
 @pytest.mark.parametrize("rigid", [False, True])
 @pytest.mark.parametrize(
     "center,nearest,weights",
@@ -267,7 +302,11 @@ def test_facet_edge_and_vertex_contacts_have_the_predicted_force_and_moment(
     np.testing.assert_allclose(actual.force[-1], force, atol=2e-6)
     if rigid:
         np.testing.assert_allclose(actual.force[:3], np.tile(-force, (3, 1)), atol=2e-6)
-        torque = np.cross(np.array(nearest) - vertices.mean(axis=0), -force)
+        # The torque is about the center of mass of the facet grown by its
+        # thickness. The mean of the vertices is 0.0092 away along x and y.
+        center_of_mass = _grown_triangle_center(vertices, 0.1)
+        np.testing.assert_allclose(actual.pos_c[0], center_of_mass, atol=2e-6)
+        torque = np.cross(np.array(nearest) - center_of_mass, -force)
         np.testing.assert_allclose(
             actual.torque[:3], np.tile(torque, (3, 1)), atol=2e-6
         )
