@@ -128,6 +128,13 @@ class ReflectDomain(Domain):
         those spheres. An impulse for each sphere alone is too weak, because
         their torques cancel.
 
+        **Several Walls in One Step**
+
+        Two or three walls can act on one body in the same step, as in a
+        corner. Their impulses come one axis after the other, and each uses
+        the velocity that the earlier impulses left. Each impulse alone is
+        elastic for :math:`e = 1`, so their sum is elastic too.
+
         **Verlet Time-of-Collision Correction**
 
         The shared Verlet-consistent solver
@@ -382,10 +389,6 @@ class ReflectDomain(Domain):
             dt_factor = (alpha_clump_flat - 1.0) * system.dt
             v_contact = v_contact_step + dt_factor * acc_contact
             weight, mean, denom = one_contact(active_mask)
-            v_rel_dot_n = mean(v_contact)
-            closing_mask = (v_rel_dot_n * wall_sign) < 0.0
-            j_magnitude = -(1.0 + e) * v_rel_dot_n / denom  # (N, D)
-            j_magnitude *= weight * closing_mask
 
             def kick(
                 j: jax.Array, q: Quaternion, lever: jax.Array
@@ -430,7 +433,28 @@ class ReflectDomain(Domain):
                     )
                 return q_new, ang_vel
 
-            dv_flat, d_omega_net_flat = kick(j_magnitude, state.q, pos_p_lab)
+            # Two walls can act on one body in the same step. Their impulses
+            # come one axis after the other, and each uses the velocity that
+            # the earlier ones left. Impulses that all use the first velocity
+            # are not elastic as a sum: the body gains or loses energy.
+            dv_flat = jnp.zeros_like(state.vel)
+            d_omega_net_flat = jnp.zeros_like(state.ang_vel)
+            closing = []
+            for axis in range(state.dim):
+                v_rel_dot_n = mean(
+                    v_contact + dv_flat + cross_3X3D_1X2D(d_omega_net_flat, pos_p_lab)
+                )[..., axis]
+                closing.append((v_rel_dot_n * wall_sign[..., axis]) < 0.0)
+                j_magnitude = -(1.0 + e) * v_rel_dot_n / denom[..., axis]
+                j_magnitude *= weight[..., axis] * closing[-1]
+                dv, d_omega = kick(
+                    jnp.zeros_like(v_contact).at[..., axis].set(j_magnitude),
+                    state.q,
+                    pos_p_lab,
+                )
+                dv_flat = dv_flat + dv
+                d_omega_net_flat = d_omega_net_flat + d_omega
+            closing_mask = jnp.stack(closing, axis=-1)
             vel_out = state.vel + dv_flat
             dt_remaining = (1.0 - alpha_clump_flat) * system.dt
             # ponytail: the rotation uses the earliest wall of the body. It is
