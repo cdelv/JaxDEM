@@ -771,13 +771,14 @@ class CheckpointWriter(BaseCheckpointManager):
     def save(self, state: State, system: System) -> None:
         """Save a checkpoint of the given state and system at the current step.
 
-        The step of the checkpoint is ``system.step_count``. The writer skips
-        a step that does not exceed the latest step in the directory, and
-        warns: a second save at one step count (as after a minimization,
-        which does not advance the step count) is not written, and neither is
-        a save of a new run in a directory that holds a later step (see
-        ``clean``). A step that ``save_every`` excludes is skipped with no
-        message.
+        The step of the checkpoint is ``system.step_count``. A pair with
+        leading batch or trajectory axes is stored with these axes, at its
+        largest step count. The writer skips a step that does not exceed the
+        latest step in the directory, and warns: a second save at one step
+        count (as after a minimization, which does not advance the step
+        count) is not written, and neither is a save of a new run in a
+        directory that holds a later step (see ``clean``). A step that
+        ``save_every`` excludes is skipped with no message.
 
         Parameters
         ----------
@@ -787,7 +788,7 @@ class CheckpointWriter(BaseCheckpointManager):
             The current system configuration.
 
         """
-        self._save(int(system.step_count), **_state_system_args(state, system))
+        self._save(int(jnp.max(system.step_count)), **_state_system_args(state, system))
 
 
 @dataclass(slots=True)
