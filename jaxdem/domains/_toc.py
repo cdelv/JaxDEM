@@ -4,8 +4,13 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import jax
 import jax.numpy as jnp
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..system import System
 
 
 def verlet_collision_fraction(
@@ -98,6 +103,20 @@ def verlet_collision_fraction(
         (-B_pos - sqrt_disc) / jnp.where(A_pos != 0.0, 2.0 * A_pos, 1.0),
     )
     return jnp.clip(alpha_stable, 0.0, 1.0)
+
+
+def end_velocity(vel: jax.Array, acc: jax.Array, system: System) -> jax.Array:
+    """Velocity at the end of the last step, which the collision solver needs.
+
+    Velocity Verlet stores that velocity. The Euler integrator stores the
+    velocity that moved the position. That is the velocity of the middle of
+    the step, so the end velocity is half a step of acceleration later.
+    """
+    from ..integrators.direct_euler import DirectEuler
+
+    if isinstance(system.linear_integrator, DirectEuler):
+        return vel + 0.5 * system.dt * acc
+    return vel
 
 
 __all__ = ["verlet_collision_fraction"]

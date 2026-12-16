@@ -9,12 +9,13 @@ import jax.numpy as jnp
 
 from dataclasses import dataclass
 from functools import partial
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Self, cast
 
 from ..utils.linalg import cross_3X3D_1X2D
 from ..utils.quaternion import Quaternion
 from . import Domain, SearchGeometry
-from ._toc import verlet_collision_fraction
+from ._toc import end_velocity, verlet_collision_fraction
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..state import State
@@ -119,6 +120,14 @@ class ReflectDomain(Domain):
         .. math::
             \vec{v}_{contact} = \vec{v} + \vec{\omega} \times \vec{r}_{p}
 
+        **Several Spheres on One Wall**
+
+        Two or more spheres of a body can be equally deep past a wall, as for
+        a body that lands flat. They act as one contact at their mean position:
+        :math:`\vec{r}_{p}` and :math:`\vec{v}_{contact}` are the means over
+        those spheres. An impulse for each sphere alone is too weak, because
+        their torques cancel.
+
         **Verlet Time-of-Collision Correction**
 
         The shared Verlet-consistent solver
@@ -130,16 +139,20 @@ class ReflectDomain(Domain):
         :math:`v_{col} = v + (\alpha - 1) \Delta t\, a`. It then integrates
         the post-impulse velocity change over the remaining
         :math:`(1 - \alpha) \Delta t` to correct positions and orientations.
+        The Euler integrator stores the velocity of the middle of a step. For
+        that integrator the method adds half a step of acceleration to get the
+        end velocity :math:`v`.
 
         **Resting Contact**
 
         With :math:`e < 1`, a steady force such as gravity can press a contact
         on the wall again in the same step, after its bounce. One bounce for
         each step cannot hold that body: it would sink through the wall, a
-        little each step. The method stops such a contact at the wall. It
-        applies a second impulse with no restitution and the matching change
-        of position, both through the same rigid-body equations. With
-        :math:`e = 1` there is no rest, and the bounce is the only wall action.
+        little each step. After the bounce, a contact that is still past the
+        wall moves to the wall. If it still moves toward the wall, a second
+        impulse with no restitution stops it. Both use the same rigid-body
+        equations. With :math:`e = 1` there is no rest, and the bounce is the
+        only wall action.
 
         **Definitions**
 
@@ -242,34 +255,66 @@ class ReflectDomain(Domain):
                 r21 = 2.0 * (qy * qz + qw * qx)
                 r22 = 1.0 - 2.0 * (qx * qx + qy * qy)
 
-                def _rot_denom(
-                    nx: jax.Array, ny: jax.Array, nz: jax.Array
-                ) -> jax.Array:
-                    cx = py * nz - pz * ny
-                    cy = pz * nx - px * nz
-                    cz = px * ny - py * nx
-                    return i0 * cx * cx + i1 * cy * cy + i2 * cz * cz
+                normals = ((r00, r01, r02), (r10, r11, r12), (r20, r21, r22))
 
-                denom_rot = jnp.stack(
-                    (
-                        _rot_denom(r00, r01, r02),
-                        _rot_denom(r10, r11, r12),
-                        _rot_denom(r20, r21, r22),
-                    ),
-                    axis=-1,
-                )
+                def rot_denom(lever: jax.Array) -> jax.Array:
+                    """`(r x n) . I^-1 (r x n)` for one lever on each wall axis."""
+                    out = []
+                    for axis, (nx, ny, nz) in enumerate(normals):
+                        lx, ly, lz = (lever[..., axis, k] for k in range(3))
+                        cx = ly * nz - lz * ny
+                        cy = lz * nx - lx * nz
+                        cz = lx * ny - ly * nx
+                        out.append(i0 * cx * cx + i1 * cy * cy + i2 * cz * cz)
+                    return jnp.stack(out, axis=-1)
+
             else:
                 qw = state.q.w[..., 0]
                 qz = state.q.xyz[..., 2]
                 c = qw * qw - qz * qz
                 s = 2.0 * qw * qz
                 px, py = state.pos_p[..., 0], state.pos_p[..., 1]
-                c0 = px * (-s) - py * c
-                c1 = px * c - py * s
-                denom_rot = jnp.stack((c0 * c0, c1 * c1), axis=-1) * inv_inertia
 
-            denom = inv_mass[..., None] + denom_rot
-            denom = jnp.where(denom == 0.0, 1.0, denom)
+                def rot_denom(lever: jax.Array) -> jax.Array:
+                    """`(r x n) . I^-1 (r x n)` for one lever on each wall axis."""
+                    c0 = lever[..., 0, 0] * (-s) - lever[..., 0, 1] * c
+                    c1 = lever[..., 1, 0] * c - lever[..., 1, 1] * s
+                    return jnp.stack((c0 * c0, c1 * c1), axis=-1) * inv_inertia
+
+            def one_contact(
+                mask: jax.Array,
+            ) -> tuple[jax.Array, Callable[[jax.Array], jax.Array], jax.Array]:
+                """Share, mean and impulse denominator for the members in `mask`.
+
+                The members of a body that meet a wall together act as one
+                contact at their mean position. An impulse for each member
+                alone is too weak, because their torques cancel.
+                """
+                if is_clumped:
+                    count = jax.ops.segment_sum(
+                        mask, state.clump_id, num_segments=state.N
+                    )
+                    share = mask / jnp.maximum(count, 1.0)[state.clump_id]
+
+                    def mean(x: jax.Array) -> jax.Array:
+                        w = share.reshape(share.shape + (1,) * (x.ndim - share.ndim))
+                        return jax.ops.segment_sum(
+                            w * x, state.clump_id, num_segments=state.N
+                        )[state.clump_id]
+
+                else:
+                    share = mask
+
+                    def mean(x: jax.Array) -> jax.Array:
+                        return x
+
+                lever = mean(
+                    jnp.broadcast_to(
+                        state.pos_p[..., None, :], (*mask.shape, state.dim)
+                    )
+                )
+                denom = inv_mass[..., None] + rot_denom(lever)
+                return share, mean, jnp.where(denom == 0.0, 1.0, denom)
 
             delta = jnp.maximum(max_lo, max_hi)
             is_deepest_lo = (over_lo > 0) * (over_lo == max_lo)
@@ -277,8 +322,10 @@ class ReflectDomain(Domain):
             wall_sign = is_deepest_lo.astype(float) - is_deepest_hi.astype(float)
             active_mask = jnp.abs(wall_sign)
 
-            v_contact_step = state.vel + cross_3X3D_1X2D(state.ang_vel, pos_p_lab)
             acc_clump = state.force * inv_mass[..., None]
+            v_contact_step = end_velocity(
+                state.vel, acc_clump, system
+            ) + cross_3X3D_1X2D(state.ang_vel, pos_p_lab)
 
             if state.dim == 3:
                 tx, ty, tz = (
@@ -337,18 +384,10 @@ class ReflectDomain(Domain):
 
             dt_factor = (alpha_clump_flat - 1.0) * system.dt
             v_contact = v_contact_step + dt_factor * acc_contact
-            v_rel_dot_n = v_contact
-            j_magnitude = -(1.0 + e) * v_rel_dot_n / denom  # (N, D)
+            weight, mean, denom = one_contact(active_mask)
+            v_rel_dot_n = mean(v_contact)
             closing_mask = (v_rel_dot_n * wall_sign) < 0.0
-
-            if is_clumped:
-                count_active = jax.ops.segment_sum(
-                    active_mask, active_cid, num_segments=state.N
-                )
-                count_safe = jnp.maximum(count_active, 1.0)
-                weight = active_mask / count_safe[state.clump_id]
-            else:
-                weight = active_mask
+            j_magnitude = -(1.0 + e) * v_rel_dot_n / denom  # (N, D)
             j_magnitude *= weight * closing_mask
 
             def kick(j: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -411,13 +450,14 @@ class ReflectDomain(Domain):
             left = jnp.maximum(
                 0.0, jnp.where(wall_sign > 0, lo - pos_out, pos_out - hi)
             )
-            again = jnp.where(left > 0.0, weight * closing_mask * (e < 1.0), 0.0)
-            stop = again * wall_sign / denom
             approach = jnp.minimum(
                 0.0, (vel_out + cross_3X3D_1X2D(ang_vel_out, lever)) * wall_sign
             )
-            dv_rest, d_omega_rest = kick(-approach * stop)
-            move, turn = kick(left * stop)
+            again = active_mask * closing_mask * (left > 0.0)
+            share, mean, denom = one_contact(again * (e < 1.0))
+            stop = share * wall_sign / denom
+            dv_rest, d_omega_rest = kick(-mean(approach) * stop)
+            move, turn = kick(mean(left) * stop)
             vel_out = vel_out + dv_rest
             ang_vel_out = ang_vel_out + d_omega_rest
             pos_c_out = pos_c_out + move

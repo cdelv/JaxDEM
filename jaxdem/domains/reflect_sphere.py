@@ -12,7 +12,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Self, cast
 
 from . import Domain, SearchGeometry
-from ._toc import verlet_collision_fraction
+from ._toc import end_velocity, verlet_collision_fraction
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..state import State
@@ -108,7 +108,10 @@ class ReflectSphereDomain(Domain):
         :math:`B` the box size, and :math:`R` the sphere radius. The shared
         Verlet collision solver computes the collision fraction
         :math:`\alpha\in[0,1]` from the endpoint position, velocity, and
-        acceleration :math:`a_{acc}`. For a crossed wall with closing velocity:
+        acceleration :math:`a_{acc}`. The Euler integrator stores the velocity
+        of the middle of a step, so for that integrator :math:`v` is the stored
+        velocity plus half a step of acceleration. For a crossed wall with
+        closing velocity:
 
         .. math::
             v_{col} &= v + (\alpha-1)\Delta t\,a_{acc} \\
@@ -164,11 +167,12 @@ class ReflectSphereDomain(Domain):
         wall_sign = (over_lo > 0).astype(float) - (over_hi > 0).astype(float)
         delta = over_lo + over_hi
 
-        alpha = verlet_collision_fraction(state.vel, acc, delta, wall_sign, system.dt)
+        vel_end = end_velocity(state.vel, acc, system)
+        alpha = verlet_collision_fraction(vel_end, acc, delta, wall_sign, system.dt)
         alpha = jnp.where(wall_sign != 0.0, alpha, 1.0)
 
         dt_remaining = (1.0 - alpha) * system.dt
-        v_col = state.vel - dt_remaining * acc
+        v_col = vel_end - dt_remaining * acc
 
         closing_mask = (v_col * wall_sign) < 0.0
 
