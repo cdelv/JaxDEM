@@ -103,6 +103,9 @@ def random_sphere_configuration(
         Boundary condition for the analogue sphere system. Must be a
         registered :class:`Domain <jaxdem.domains.Domain>` type (e.g. ``"periodic"`` or
         ``"reflect"``). Default ``"periodic"``.
+        With ``"reflect"`` the faces of the box repel the spheres during the
+        relaxation, so each sphere ends between the faces. A domain with
+        other walls gets no wall in the relaxation.
 
     Returns
     -------
@@ -177,6 +180,10 @@ def random_sphere_configuration(
         jax.random.uniform(key, (N_systems, N, dim), minval=0, maxval=1)
         * box_size[:, None, :]
     )
+    if _normalize_key(domain_type) == "reflect":
+        # A box with walls: each sphere starts between the faces.
+        reach = particle_radii_arr[:, :, None]
+        pos = reach + pos * (1.0 - 2.0 * reach / box_size[:, None, :])
 
     return minimize_sphere_configuration(
         particle_radii=particle_radii_arr,
@@ -234,6 +241,9 @@ def minimize_sphere_configuration(
         Boundary condition for the analogue sphere system. Must be a
         registered :class:`Domain <jaxdem.domains.Domain>` type (e.g. ``"periodic"`` or
         ``"reflect"``). Default ``"periodic"``.
+        With ``"reflect"`` the faces of the box repel the spheres during the
+        relaxation, so each sphere ends between the faces. A domain with
+        other walls gets no wall in the relaxation.
 
     Returns
     -------
@@ -311,6 +321,34 @@ def minimize_sphere_configuration(
         concrete_alpha = concrete_max / concrete_min
         concrete_sr = int(1 if concrete_alpha < 2.5 else 4)
 
+    # The minimizer does not call the domain, so the faces of a box with walls
+    # act as a force here: the linear repulsion of a contact of the spheres.
+    # The minimization needs the energy of each force of the force manager.
+    def _face_overlaps(
+        pos: jax.Array, state: State, system: System
+    ) -> tuple[jax.Array, jax.Array]:
+        inside = pos - system.domain.anchor
+        reach = state.rad[..., None]
+        low = jnp.maximum(0.0, reach - inside)
+        high = jnp.maximum(0.0, inside + reach - system.domain.box_size)
+        return low, high
+
+    def _face_force(
+        pos: jax.Array, state: State, system: System
+    ) -> tuple[jax.Array, jax.Array]:
+        low, high = _face_overlaps(pos, state, system)
+        return e_int * (low - high), jnp.zeros_like(state.torque)
+
+    def _face_energy(pos: jax.Array, state: State, system: System) -> jax.Array:
+        low, high = _face_overlaps(pos, state, system)
+        return 0.5 * e_int * jnp.sum(low**2 + high**2, axis=-1)
+
+    force_manager_kw = (
+        {"force_functions": [(_face_force, _face_energy)]}
+        if _normalize_key(domain_type) == "reflect"
+        else None
+    )
+
     def _build_state(i: jax.Array) -> tuple[State, System]:
         state = State.create(
             pos=pos_arr[i], rad=particle_radii_arr[i], mass=mass * jnp.ones(N)
@@ -340,6 +378,7 @@ def minimize_sphere_configuration(
             domain_kw={
                 "box_size": box_size,
             },
+            force_manager_kw=force_manager_kw,
         )
         return state, system
 
