@@ -1539,6 +1539,14 @@ def _eval_eqns(
                 lane_args = [f[idx_e] for f in flats]
                 if any(a.ndim > 0 for a in lane_args):
                     lane_args = [_as_block(a, block) for a in lane_args]
+                if (
+                    name == "pow"
+                    and lane_args[1].dtype.kind in "iu"
+                    and lane_args[1].dtype != jnp.int32
+                ):
+                    # Triton has ``powi`` for an int32 exponent only. XLA casts
+                    # an integer exponent to the dtype of the base: do the same.
+                    lane_args[1] = lane_args[1].astype(lane_args[0].dtype)
                 elems.append(prim.bind(*lane_args, **params))
             outs = [_reg(out_shape, out_avals[0].dtype, elems)]
 
