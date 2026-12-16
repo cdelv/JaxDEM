@@ -149,6 +149,42 @@ Each animation is a JaxDEM simulation. The line below each one gives the size of
 <b>2&nbsp;min&nbsp;48&nbsp;s</b> · 119 million particle-steps/s</sub>
 </td>
 </tr>
+<tr>
+<td colspan="6">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/flocks.webp" width="100%" alt="Four boxes of disks with more noise from left to right: without noise all the disks move in one direction, and with strong noise small groups move in all directions">
+<br>
+<b>Flocks.</b> Each disk moves at a constant speed and turns toward the average direction of its neighbors, with some noise (<a href="https://doi.org/10.1103/PhysRevLett.75.1226">Vicsek et al., 1995</a>). The disks also push each other away. The color is the direction of travel. Without noise, all the disks move in one direction. With more noise, the flock breaks into groups. The four flocks are one batch, and the rule is an integrator that the script defines.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/vicsek_model.html">Vicsek example</a>
+<br>
+<sub>4 flocks of 4,096 disks · 101,080 time steps
+<br>
+<b>23&nbsp;s</b> · 157 million particle-steps/s</sub>
+</td>
+</tr>
+<tr>
+<td colspan="3" width="50%" valign="top">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/cells.webp" width="100%" alt="A crowded sheet of soft cells that crawl, change their neighbors and press each other into polygons">
+</td>
+<td colspan="3" width="50%" valign="top">
+<b>Crawling cells.</b> A sheet of 192 cells covers 95% of a box. Each cell is one deformable particle: a ring of 30 nodes with an energy for its area, its edge lengths and its bending. The rule of the flocks gives each cell a direction, and the color shows its direction of travel. The sheet is crowded, so the cells press each other into polygons and move in groups.
+<a href="https://cdelv.github.io/JaxDEM/auto_examples/deformable_particle_guide.html">Deformable particle guide</a>
+<br>
+<sub>192 cells · 5,760 nodes · 43,600 time steps
+<br>
+<b>15&nbsp;s</b> after 11 s of compression · 37 million particle-steps/s</sub>
+</td>
+</tr>
+<tr>
+<td colspan="6">
+<img src="https://raw.githubusercontent.com/cdelv/JaxDEM/main/docs/source/_static/readme/glass.webp" width="100%" alt="Three boxes of disks with a higher packing fraction from left to right. The color shows how far each disk has moved: the disks of the first box all move away, and the disks of the last box stay in place for much longer">
+<br>
+<b>Near the glass transition.</b> A liquid of disks of two sizes at three packing fractions. A gray disk is still near its first position, and a red disk has moved by the diameter of a small disk or more. The time is logarithmic. The liquid at 0.79 is about 30 times slower than the liquid at 0.70, and its disks move in groups while their neighbors stay in place. The curves are the self-intermediate scattering functions of eight packing fractions: they go from 1 to 0 as the disks leave their first positions. Each liquid starts from the equilibrated liquid before it, at a lower packing fraction.
+<br>
+<sub>8 copies of 256 disks · 8 packing fractions · 22,563,200 time steps
+<br>
+<b>24&nbsp;min&nbsp;16&nbsp;s</b> · 32 million particle-steps/s</sub>
+</td>
+</tr>
 </table>
 
 ## Features
@@ -461,7 +497,7 @@ The optional `JaxDEM[rl]` package has environments where the agents are DEM part
 
 ## Timings
 
-Each time and each throughput in this README comes from one laptop:
+Each time and each throughput in this README comes from one laptop, except for the last three animations of the gallery:
 
 | | |
 | :-- | :-- |
@@ -470,6 +506,8 @@ Each time and each throughput in this README comes from one laptop:
 | Software | Fedora Linux 44, Python 3.14, JAX 0.11.0 with CUDA 13 |
 | JaxDEM | commit [`3dfc9d0`](https://github.com/cdelv/JaxDEM/commit/3dfc9d00) |
 | Precision | single. The jamming example uses double. |
+
+The flocks, the crawling cells and the liquid near the glass transition ran on a desktop with an NVIDIA GeForce RTX 4090, 24 GB, and an Intel Core i9-13900KF, with Ubuntu 22.04, Python 3.12, JAX 0.9.2 with CUDA 12, and JaxDEM at commit [`863e8a3`](https://github.com/cdelv/JaxDEM/commit/863e8a30). The liquid uses double precision.
 
 A time is the wall-clock time of the simulation loop, from the first time step to the last. It includes the JIT compilation and the transfer of the frames to the VTK writer. It does not include the construction of the initial state or the rendering of the animation. Each simulation ran alone on the GPU.
 

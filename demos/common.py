@@ -221,7 +221,7 @@ class Scene:
             self.renderer.AddLight(light)
 
     def spheres(self, pos, rad, colors, specular: float = 0.18):
-        """Add spheres. Return ``update(pos)`` to move them."""
+        """Add spheres. Return ``update(pos, colors=None)`` to move and recolor them."""
         pos = np.asarray(pos)
         if pos.shape[1] == 2:
             pos = np.concatenate([pos, np.zeros((len(pos), 1))], 1)
@@ -251,11 +251,13 @@ class Scene:
         prop.SetSpecularPower(24)
         self.renderer.AddActor(actor)
 
-        def update(new_pos) -> None:
+        def update(new_pos, new_colors=None) -> None:
             new_pos = np.asarray(new_pos)
             if new_pos.shape[1] == 2:
                 new_pos = np.concatenate([new_pos, np.zeros((len(new_pos), 1))], 1)
             points.SetData(_points(new_pos))
+            if new_colors is not None:
+                data.GetPointData().SetScalars(_colors(new_colors))
             points.Modified()
             data.Modified()
 
