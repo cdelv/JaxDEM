@@ -289,6 +289,9 @@ class NaiveSimulator(Collider):
             the (possibly advanced) pair history.
 
         """
+        if state.N == 0:
+            # No pair to sum. The pair law cannot index an empty state.
+            return state, system
         iota = jax.lax.iota(dtype=int, size=state.N)
         pos_p = state._pos_p_rot
         pos = state.pos
