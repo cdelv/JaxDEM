@@ -69,12 +69,9 @@ def grid_state(
 
     n_per_axis = tuple(n_per_axis)
     dim = len(n_per_axis)
-    spacing_vals: tuple[float, ...]
-    if isinstance(spacing, (int, float)):
-        spacing_vals = tuple(float(spacing) for _ in range(dim))
-    else:
-        spacing_vals = tuple(float(s) for s in np.asarray(spacing).tolist())
-    assert len(spacing_vals) == dim
+    spacing_vals = tuple(
+        np.broadcast_to(np.asarray(spacing, dtype=float), (dim,)).tolist()
+    )
 
     # build grid
     axes = [jnp.arange(n) * s for n, s in zip(n_per_axis, spacing_vals, strict=False)]
