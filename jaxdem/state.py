@@ -2672,6 +2672,16 @@ class State:
             Each spec is one vertex of the new facet.
             A scalar integer (or scalar array) spec is the index of an existing vertex.
             Any other spec is a position array of shape (dim,) for a new vertex.
+
+        Notes
+        -----
+        With ``rigid=True``, each new vertex joins the rigid body of the
+        existing vertices. The body keeps its mass, center of mass and inertia.
+        Each new vertex adds a solid sphere of mass ``mass`` and radius
+        ``thickness`` at its position, and the parallel axis theorem joins
+        them. The new vertices take the velocity, angular velocity, force,
+        torque and ``fixed`` of the body. A facet between existing vertices
+        adds contact geometry only.
         """
         import numpy as np
 
@@ -2866,95 +2876,70 @@ class State:
 
         # Existing-only attachments change contact topology, not the body's
         # mass distribution, principal frame or inertia.
-        if rigid and new_uids:
-            if target_clump_id is None:
-                pass
-            else:
-                if new_uids:
-                    updated_clump_id = state2.clump_id.at[jnp.array(new_uids)].set(
-                        target_clump_id
-                    )
-                    state2.clump_id = updated_clump_id
+        if rigid and new_uids and target_clump_id is not None:
+            clump_idxs = jnp.where(state2.clump_id == target_clump_id)[0]
+            new_ids = jnp.asarray(new_uids, dtype=int)
+            old = existing_uids[0]
 
-                clump_idxs = jnp.where(state2.clump_id == target_clump_id)[0]
-                P = state2.pos[clump_idxs]
-                R = state2.rad[clump_idxs]
-
-                # Clump convention: every member stores the total clump mass.
-                # Recover *physical* per-member masses for the COM/inertia
-                # integrals: pre-existing members share the previous clump
-                # total equally, while newly added members still carry their
-                # own physical mass.
-                stored_mass = state2.mass[clump_idxs]
-                if new_uids:
-                    is_new = jnp.isin(clump_idxs, jnp.asarray(new_uids, dtype=int))
-                else:
-                    is_new = jnp.zeros_like(clump_idxs, dtype=bool)
-                n_old_members = int(jnp.sum(~is_new))
-                old_total_mass = stored_mass[~is_new][0]
-                M = jnp.where(is_new, stored_mass, old_total_mass / n_old_members)
-
-                M_sum = jnp.sum(M)
-                com = jnp.sum(P * M[:, None], axis=0) / jnp.where(
-                    M_sum == 0.0, 1.0, M_sum
+            # The body keeps its own mass, center and inertia. Each new vertex
+            # adds a solid sphere with its own mass and radius. The parallel
+            # axis theorem joins them: `d` holds the center of the body and of
+            # each sphere, from the new center of mass.
+            M_old = state2.mass[old]
+            m_new = state2.mass[new_ids]
+            M_sum = M_old + jnp.sum(m_new)
+            P_new = state2.pos[new_ids]
+            com = (
+                M_old * state2.pos_c[old] + jnp.sum(m_new[:, None] * P_new, axis=0)
+            ) / jnp.where(M_sum == 0.0, 1.0, M_sum)
+            relative_pos = state2.pos[clump_idxs] - com[None, :]
+            d = jnp.concatenate((state2.pos_c[old][None, :], P_new)) - com[None, :]
+            m = jnp.concatenate((M_old[None], m_new))
+            shift = jnp.sum(m * jnp.sum(d * d, axis=-1))
+            ball = jnp.sum(m_new * state2.rad[new_ids] ** 2)
+            floor = jnp.sum(m_new) * INERTIA_REGULARIZATION
+            if dim == 3:
+                # Rows: the principal axes of the body in the lab frame.
+                axes = Quaternion.rotate(
+                    Quaternion.create(w=state2.q.w[old], xyz=state2.q.xyz[old]),
+                    jnp.eye(3),
                 )
+                I_tensor = (
+                    jnp.einsum("k,ki,kj->ij", state2.inertia[old], axes, axes)
+                    + (shift + 0.4 * ball) * jnp.eye(3)
+                    - jnp.einsum("k,ki,kj->ij", m, d, d)
+                )
+                w, v_rot = jnp.linalg.eigh(I_tensor)
+                inertia_val = w + floor
+                det = jnp.linalg.det(v_rot)
+                v_rot = jnp.where(det < 0, v_rot.at[:, 2].multiply(-1.0), v_rot)
+                q_clump_full = Quaternion.from_rotation_matrix(v_rot[None, :, :])
+                q_clump = Quaternion.create(
+                    w=q_clump_full.w[0], xyz=q_clump_full.xyz[0]
+                )
+                pos_p_clump = Quaternion.rotate_back(q_clump, relative_pos)
+            else:
+                inertia_val = state2.inertia[old] + shift + 0.5 * ball + floor
+                q_clump = Quaternion.create(jnp.ones(1), jnp.zeros(3))
+                pos_p_clump = relative_pos
 
-                relative_pos = P - com[None, :]
-                cov_pts = relative_pos[:, :, None] * relative_pos[:, None, :]
-                if dim == 3:
-                    cov_sph = (
-                        0.2
-                        * M[:, None, None]
-                        * (R[:, None, None] ** 2)
-                        * jnp.eye(3)[None, :, :]
-                    )
-                    C_total = jnp.sum(M[:, None, None] * cov_pts + cov_sph, axis=0)
-
-                    trace_C = jnp.trace(C_total)
-                    I_tensor = trace_C * jnp.eye(3) - C_total
-
-                    w, v_rot = jnp.linalg.eigh(I_tensor)
-                    inertia_val = w + M_sum * INERTIA_REGULARIZATION
-                    det = jnp.linalg.det(v_rot)
-                    v_rot = jnp.where(det < 0, v_rot.at[:, 2].multiply(-1.0), v_rot)
-                    q_clump_full = Quaternion.from_rotation_matrix(v_rot[None, :, :])
-                    q_clump = Quaternion.create(
-                        w=q_clump_full.w[0], xyz=q_clump_full.xyz[0]
-                    )
-                    pos_p_clump = Quaternion.rotate_back(q_clump, relative_pos)
-                else:
-                    cov_sph = (
-                        0.25
-                        * M[:, None, None]
-                        * (R[:, None, None] ** 2)
-                        * jnp.eye(2)[None, :, :]
-                    )
-                    C_total = jnp.sum(M[:, None, None] * cov_pts + cov_sph, axis=0)
-
-                    trace_C = jnp.trace(C_total)
-                    inertia_val = jnp.array([trace_C + M_sum * INERTIA_REGULARIZATION])
-                    q_clump = Quaternion.create(jnp.ones(1), jnp.zeros(3))
-                    pos_p_clump = relative_pos
-
-                updated_pos_c = state2.pos_c.at[clump_idxs].set(com)
-                updated_pos_p = state2.pos_p.at[clump_idxs].set(pos_p_clump)
-
-                updated_qw = state2.q.w.at[clump_idxs].set(q_clump.w)
-                updated_qxyz = state2.q.xyz.at[clump_idxs].set(q_clump.xyz)
-                updated_q = Quaternion.create(w=updated_qw, xyz=updated_qxyz)
-
-                updated_inertia = state2.inertia.at[clump_idxs].set(inertia_val)
-
-                # Write the new clump total mass to every member (convention).
-                updated_mass = state2.mass.at[clump_idxs].set(M_sum)
-
-                state2.pos_c = updated_pos_c
-                state2.inertia = updated_inertia
-                state2.mass = updated_mass
-                # Assigning `pos_p` and `q` also refreshes the `_pos_p_rot`
-                # cache (consumed by `state.pos`).
-                state2.pos_p = updated_pos_p
-                state2.q = updated_q
+            state2.pos_c = state2.pos_c.at[clump_idxs].set(com)
+            state2.inertia = state2.inertia.at[clump_idxs].set(inertia_val)
+            # Clump convention: each member stores the values of the body.
+            state2.mass = state2.mass.at[clump_idxs].set(M_sum)
+            state2.volume = state2.volume.at[clump_idxs].set(
+                state2.volume[old] + jnp.sum(state2.volume[new_ids])
+            )
+            for name in ("vel", "force", "ang_vel", "torque", "fixed"):
+                values = getattr(state2, name)
+                setattr(state2, name, values.at[new_ids].set(values[old]))
+            # Assigning `pos_p` and `q` also refreshes the `_pos_p_rot`
+            # cache (consumed by `state.pos`).
+            state2.pos_p = state2.pos_p.at[clump_idxs].set(pos_p_clump)
+            state2.q = Quaternion.create(
+                w=state2.q.w.at[clump_idxs].set(q_clump.w),
+                xyz=state2.q.xyz.at[clump_idxs].set(q_clump.xyz),
+            )
 
         return state2
 
