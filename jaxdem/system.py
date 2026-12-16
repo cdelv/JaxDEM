@@ -256,10 +256,11 @@ class System:
     """Elapsed simulation time.
 
     Each step adds ``dt`` to this value in the float type of the run. In single
-    precision (the default of JAX) the sum rounds ``dt`` away late in a long
-    run: the time runs at a wrong rate from about 1e7 steps and stops
-    between 1.7e7 and 3.4e7 steps, while ``step_count`` stays exact. For a
-    longer run use double precision, or ``step_count * dt``.
+    precision (the default of JAX) the sum rounds a part of ``dt`` away: the
+    rate of the clock is wrong by about 1% in the first 1e6 steps and by up
+    to 30% near 1e7 steps, and the clock stops between 1.7e7 and 3.4e7 steps,
+    while ``step_count`` stays exact. For a long run use double precision, or
+    ``step_count * dt``.
     """
 
     dim: jax.Array
@@ -465,10 +466,10 @@ class System:
             static configuration of the system and not numeric leaves. So
             :meth:`System.stack <jaxdem.system.System.stack>` refuses two
             systems whose ``dt`` differ, and a system created with a traced
-            ``dt`` (inside ``jax.jit`` or ``jax.vmap``) cannot run
-            :meth:`System.minimize <jaxdem.system.System.minimize>`, unless
-            you pass the same Python number in each case, for example
-            ``minimizer_kw={"dt": 1e-3}``. A later change of ``system.dt`` does
+            ``dt`` inside ``jax.jit`` or ``jax.vmap`` cannot run
+            :meth:`System.minimize <jaxdem.system.System.minimize>` after it
+            leaves that function, unless you pass the same Python number in
+            each case, for example ``minimizer_kw={"dt": 1e-3}``. A later change of ``system.dt`` does
             not change the ``dt`` of the minimizer.
         target_fn : Callable, optional
             Custom objective ``(state, system) -> scalar`` minimized by
