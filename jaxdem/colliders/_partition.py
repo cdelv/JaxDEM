@@ -373,9 +373,14 @@ def _get_spatial_partition_grid(
         p_cell_coords = jnp.floor(frac * grid_dims).astype(hash_dtype)
     else:
         inv_cell = 1.0 / cell_size
-        p_cell_coords = jnp.floor((pos - system.domain.anchor) * inv_cell).astype(
-            hash_dtype
-        )
+        # A center can be on or past a face of a box that is not periodic: a
+        # wall does not hold a fixed sphere. The edge cell takes that sphere.
+        # The clip moves no two cells apart, so each pair stays in the stencil.
+        # Without it the coordinate was outside the grid, and a pair across
+        # the high face got its force on one of the two spheres only.
+        p_cell_coords = jnp.clip(
+            jnp.floor((pos - system.domain.anchor) * inv_cell), 0, grid_dims - 1
+        ).astype(hash_dtype)
 
     raw_hash = linalg.dot(p_cell_coords, grid_strides)
     if tail_mask is not None and tail_sentinel is not None:
