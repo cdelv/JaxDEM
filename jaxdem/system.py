@@ -479,9 +479,21 @@ class System:
             If a specified `*_type` is not registered in its respective factory,
             or if the `mat_table` is missing properties required by the `force_model`.
         TypeError
-            If constructor keyword arguments are invalid for any component.
+            If a required constructor argument of a component is missing, or if
+            `domain_kw`, `force_manager_kw` or `minimizer_kw` holds a keyword
+            that the component does not accept.
         ValueError
             If the `domain_kw` 'box_size' or 'anchor' shapes do not match the `dim`.
+
+        Warns
+        -----
+        UserWarning
+            If `collider_kw`, `force_model_kw`, `bonded_force_model_kw`,
+            `linear_integrator_kw` or `rotation_integrator_kw` holds a keyword
+            that the constructor of the component does not name. The method
+            drops that keyword and goes on (see
+            :meth:`Factory.create <jaxdem.factory.Factory.create>`), so a
+            misspelled option leaves its default in place.
 
         Example
         -------
@@ -490,6 +502,7 @@ class System:
         >>> import jaxdem as jdem
         >>> import jax.numpy as jnp
         >>>
+        >>> N = 100
         >>> system_reflect = jdem.System.create(
         ...     state_shape=(N, 3),
         ...     dt=0.0005,
@@ -502,8 +515,8 @@ class System:
 
         Creating a system with a pre-defined MaterialTable:
 
-        >>> custom_mat_kw = dict(young=2.0e5, poisson=0.25)
-        >>> custom_material = jdem.Material.create("custom_mat", **custom_mat_kw)
+        >>> custom_mat_kw = dict(density=2.7, young=2.0e5, poisson=0.25)
+        >>> custom_material = jdem.Material.create("elastic", **custom_mat_kw)
         >>> custom_mat_table = jdem.MaterialTable.from_materials(
         ...     [custom_material], matcher=jdem.MaterialMatchmaker.create("linear")
         ... )
