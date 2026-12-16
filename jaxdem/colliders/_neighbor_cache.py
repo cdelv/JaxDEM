@@ -294,8 +294,13 @@ def count_pairs(
     *,
     search_radii: Any | None = None,
     skin: Any = 0.0,
+    search_aabbs: tuple[Any, Any] | None = None,
 ) -> tuple[Any, Any]:
-    """Return directed row counts and search overflow without allocating pairs."""
+    """Return directed row counts and search overflow without allocating pairs.
+
+    The arguments are those of :func:`build_pairs`, and the counts are the
+    row lengths of the pairs that it builds.
+    """
     from ._static_cell import _search_neighbor_pairs
 
     if _uses_static_tiles(system.collider):
@@ -303,7 +308,9 @@ def count_pairs(
             state, system, cutoff, None, search_radii, skin
         )
         return counts, overflow
-    counts, overflow = _search_pairs(state, system, cutoff, None, search_radii, skin)
+    counts, overflow = _search_pairs(
+        state, system, cutoff, None, search_radii, skin, search_aabbs=search_aabbs
+    )
     return counts, overflow
 
 

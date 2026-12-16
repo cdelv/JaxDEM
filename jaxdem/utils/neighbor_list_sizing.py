@@ -182,11 +182,20 @@ def measure_neighbor_candidates(
     which use all pairs.
     """
     from ..colliders import Collider
-    from ..colliders._neighbor_cache import count_pairs
+    from ..colliders._neighbor_cache import _uses_static_tiles, count_pairs
 
     _validate_state(state)
     _, skin, list_cutoff = _search_distances(state, system, cutoff, skin, skin_fraction)
     search_radii = system.force_model.search_radii(state, system)
+    # A neighbor list drops a pair whose search boxes do not overlap (a long
+    # facet and a sphere far from it), unless a static cell list builds it.
+    # Count the pairs that the list of this system stores.
+    builder = getattr(system.collider, "secondary_collider", system.collider)
+    search_aabbs = (
+        None
+        if _uses_static_tiles(builder)
+        else system.force_model.search_aabbs(state, system)
+    )
     if state.N <= 64 or system.domain.search_geometry is None:
         collider = Collider.create("naive")
     else:
@@ -199,6 +208,7 @@ def measure_neighbor_candidates(
         jnp.asarray(list_cutoff),
         search_radii=search_radii,
         skin=jnp.asarray(skin),
+        search_aabbs=search_aabbs,
     )
     if bool(overflow):
         raise RuntimeError("Spatial hash overflow during neighbor candidate counting.")
