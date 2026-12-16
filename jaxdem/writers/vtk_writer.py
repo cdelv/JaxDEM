@@ -76,6 +76,14 @@ class VTKWriter(BaseAsyncWriter):
     can be shared across batch snapshots; otherwise its leading axes must match
     the State. Trajectories require matching System axes to supply each frame's
     time and step count. Mixed per-leaf System layouts are not inferred.
+
+    File names
+    ----------
+    The frame index in a file name (``<writer>_XXXXXXXX.vtp``) and in the
+    ``.pvd`` collection is ``system.step_count``. Two saved frames of one
+    batch with the same step count (for example the frames of a
+    minimization, which does not advance the step count) have the same file
+    name: the later frame replaces the earlier one.
     """
 
     writers: list[str] = field(default_factory=list)
