@@ -40,13 +40,16 @@ def compute_packing_fraction(state: State, system: System) -> jax.Array:
 def _host_body_grouping(clump_id: Any, bond_id: Any) -> Any:
     """Host-side per-particle body labels (int32, shape ``(N,)``).
 
-    Uses the bond graph's connected components when the state contains DPs,
-    otherwise falls back to ``clump_id``. The function flattens
-    batch/trajectory leading dimensions (the bond topology is static across
-    a batch).
+    Uses the connected components of the bond graph together with clump
+    membership when the state contains DPs, otherwise falls back to
+    ``clump_id``. A clump with a bonded member is thus one body with the
+    particles it is bonded to: the bond graph alone splits the clump. The
+    function flattens batch/trajectory leading dimensions (the bond topology
+    is static across a batch).
     """
     import numpy as np
 
+    from .contacts import _body_labels
     from .particle_creation import _bond_graph_components
 
     clump_ids_np = np.asarray(clump_id)
@@ -57,11 +60,11 @@ def _host_body_grouping(clump_id: Any, bond_id: Any) -> Any:
     clump_ids_np = clump_ids_np.reshape(-1, n)[0]
     bond_ids_np = bond_ids_np.reshape(-1, n, bond_ids_np.shape[-1])[0]
 
-    n_unique_bond, bond_group_id = _bond_graph_components(bond_ids_np)
+    n_unique_bond, _ = _bond_graph_components(bond_ids_np)
     has_dps = n_unique_bond < n
 
     if has_dps:
-        return bond_group_id.astype(np.int32)
+        return _body_labels(clump_ids_np, bond_ids_np)
     return clump_ids_np.astype(np.int32)
 
 
