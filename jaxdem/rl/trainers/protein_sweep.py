@@ -448,6 +448,12 @@ class ProteinOptimizer:
         self._spaces: list[Any] = [
             flat_spaces[p.name.replace(".", "/")] for p in self.params
         ]
+        # PufferLib keeps its vectors grouped by section, which is not the
+        # order of `self.params` for a list that mixes sections.
+        puffer_order = list(flat_spaces)
+        self._puffer_index = [
+            puffer_order.index(p.name.replace(".", "/")) for p in self.params
+        ]
 
     @property
     def dim(self) -> int:
@@ -594,7 +600,7 @@ class ProteinOptimizer:
             idxs = [id_to_idx.get(id(entry), i) for i, entry in enumerate(front)]
         points: list[ParetoPoint] = []
         for obs_idx, entry in zip(idxs, front, strict=False):
-            norm = tuple(float(x) for x in entry["input"])
+            norm = tuple(float(entry["input"][j]) for j in self._puffer_index)
             points.append(
                 ParetoPoint(
                     score=self._sign * float(entry["output"]),
