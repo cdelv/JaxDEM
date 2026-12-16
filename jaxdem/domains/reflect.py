@@ -509,12 +509,35 @@ class ReflectDomain(Domain):
             # The members of a contact stop as one contact. A member that
             # moves into the wall while their mean leaves it is a spin, and
             # an impulse that stops this member alone adds energy.
-            approach = jnp.minimum(
-                0.0,
-                mean((vel_out + cross_3X3D_1X2D(ang_vel_out, lever)) * wall_sign),
-            )
             stop = share * wall_sign / denom
-            dv_rest, d_omega_rest = kick(-approach * stop, q_out, lever)
+            # As for the bounce, the stops come one axis after the other, and
+            # each uses the velocity that the earlier ones left. One stop
+            # takes energy out. Stops at two or three walls that all use the
+            # first velocity can add energy: a thin body in a corner left
+            # with three times its kinetic energy.
+            dv_rest = jnp.zeros_like(vel_out)
+            d_omega_rest = jnp.zeros_like(ang_vel_out)
+            for axis in range(state.dim):
+                approach = jnp.minimum(
+                    0.0,
+                    mean(
+                        (
+                            vel_out
+                            + dv_rest
+                            + cross_3X3D_1X2D(ang_vel_out + d_omega_rest, lever)
+                        )
+                        * wall_sign
+                    )[..., axis],
+                )
+                dv, d_omega = kick(
+                    jnp.zeros_like(vel_out)
+                    .at[..., axis]
+                    .set(-approach * stop[..., axis]),
+                    q_out,
+                    lever,
+                )
+                dv_rest = dv_rest + dv
+                d_omega_rest = d_omega_rest + d_omega
             move, turn = kick(mean(left) * stop, q_out, lever)
             vel_out = vel_out + dv_rest
             pos_c_out = pos_c_out + move
