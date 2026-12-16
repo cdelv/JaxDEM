@@ -64,6 +64,27 @@ def _hessian_pairs(
     return system, pairs, jnp.asarray(directions), jnp.asarray(histories)
 
 
+def _require_pair_energies(rows: jax.Array, dof: int, dim: int) -> None:
+    """Refuse a Hessian whose pair energies read a particle outside the pair.
+
+    A pair block holds the two bodies of a pair. The energy of a contact with
+    a facet also depends on the other vertices of the facet, and a pair block
+    leaves those terms out. A sum of true pair energies does not change when
+    all bodies move together, so each row sums to zero over the translations
+    of the bodies. ``rows`` has shape ``(..., bodies * dof)``.
+    """
+    if not rows.size:
+        return
+    leak = jnp.sum(rows.reshape(-1, rows.shape[-1] // dof, dof)[..., :dim], axis=1)
+    if bool(jnp.max(jnp.abs(leak)) > 1e-4 * jnp.max(jnp.abs(rows))):
+        raise NotImplementedError(
+            "A pair energy of this force model depends on particles outside "
+            "its pair, as a contact with a facet does. The pair Hessian "
+            "blocks leave those terms out, so the Hessian functions support "
+            "sphere and clump pair laws only."
+        )
+
+
 def _rotation_perturbation(omega: jax.Array, p_lab: jax.Array) -> jax.Array:
     r"""Rigid displacement ``omega cross p + omega cross (omega cross p) / 2``.
 
@@ -214,9 +235,13 @@ def pair_non_bonded_hessian(
     -----
     Collection is a host operation; differentiation runs in compiled batches.
     An incomplete collider search raises ValueError before differentiation.
+    A force model whose pair energy reads a particle outside the pair, such as
+    a contact with a facet, raises NotImplementedError: a pair block cannot
+    hold those terms. This holds for each Hessian function of this module.
     """
     system, pairs, directions, histories = _hessian_pairs(state, system)
     blocks = _pair_blocks(state, system, pairs, directions, histories, clumps=False)
+    _require_pair_energies(blocks, state.dim, state.dim)
     return state, system, pairs, blocks
 
 
@@ -236,6 +261,7 @@ def non_bonded_hessian(state: State, system: System) -> tuple[State, System, jax
     matrix = _assemble_hessian(
         state, system, pairs, directions, histories, clumps=False, n_bodies=state.N
     )
+    _require_pair_energies(matrix, state.dim, state.dim)
     return state, system, matrix
 
 
@@ -303,8 +329,9 @@ def clump_non_bonded_hessian(
     matrix = _assemble_hessian(
         state, system, pairs, directions, histories, clumps=True, n_bodies=n_clumps
     )
+    dof = state.dim + state.ang_vel.shape[-1]
+    _require_pair_energies(matrix, dof, state.dim)
     if scales is not None:
-        dof = state.dim + state.ang_vel.shape[-1]
         scale = jnp.where(
             jnp.arange(dof)[None, :] < state.dim, 1.0, 1.0 / scales[:, None]
         )
