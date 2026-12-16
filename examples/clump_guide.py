@@ -205,7 +205,8 @@ print("Peak angular speed:", float(jnp.abs(scene_states.ang_vel[:, 1]).max()))
 # ~~~~~~~~~~~~~~~
 # 1. **Skipping** :py:func:`~jaxdem.utils.clumps.compute_clump_properties`:
 #    manual clumps keep single-sphere mass and inertia until you compute union
-#    properties.
+#    properties. With unequal radii the members then have different inertia,
+#    so the clump does not rotate as one rigid body.
 # 2. **Accidental duplicate ``clump_id``:** two separate bodies with the same
 #    ID fuse into one non-colliding rigid body.
 # 3. **Non-contiguous ``clump_id`` after manual edits:** aggregation indexes

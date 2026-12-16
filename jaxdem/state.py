@@ -1744,6 +1744,17 @@ class State:
         Only pos_p (offsets in the body reference frame), rad, and the ID fields (mat_id, species_id,
         and bond_id) can vary within a rigid clump.
 
+        The method does not compute the properties of the body. A single `mass`, `volume` or
+        `inertia` that you pass goes to every sphere (an array with one entry for each sphere is
+        taken as given). The defaults are placeholders: each sphere gets a mass of one and the
+        volume and inertia of its own disk or sphere. They are equal for all spheres only when
+        the radii are equal, and they are not those of the union of the spheres. With unequal
+        radii and the default `inertia`, the spheres turn at different rates, so the clump is
+        not a rigid body, and :meth:`validate` refuses the state.
+        Before a run, call :func:`jaxdem.utils.compute_clump_properties` on the result: it gives
+        every sphere the mass, volume, center of mass, orientation and principal inertia of the
+        union. Or pass one `mass`, `volume` and `inertia` for the body.
+
         Parameters
         ----------
         state : State
@@ -1770,12 +1781,14 @@ class State:
         rad : jax.typing.ArrayLike or None, optional
             Radii of the new particle(s). Defaults to ones.
         volume : jax.typing.ArrayLike or None, optional
-            Volume of the new particle(s) (or area in 2D). Defaults to hypersphere volumes of the radii.
+            Volume of the body (or area in 2D), stored on every sphere. If `None`, each
+            sphere gets the hypersphere volume of its own radius (a placeholder).
         mass : jax.typing.ArrayLike or None, optional
-            Masses of the new particle(s). Defaults to ones.
+            Mass of the body, stored on every sphere. Defaults to ones.
         inertia : jax.typing.ArrayLike or None, optional
-            Moments of inertia of the new particle(s). Defaults to solid disks (2D)
-            or spheres (3D).
+            Principal moments of inertia of the body, stored on every sphere. If `None`,
+            each sphere gets the inertia of a solid disk (2D) or sphere (3D) of its own
+            radius (a placeholder).
         bond_id : jax.typing.ArrayLike or None, optional
             List of connected index values for each particle, storing the indices of
             the particles it is connected to. Pass a nested list
