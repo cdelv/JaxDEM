@@ -165,6 +165,9 @@ class NaiveSimulator(Collider):
             Tuple of (state, system, energy).
 
         """
+        if state.N == 0:
+            # No pair to sum. The pair law cannot index an empty state.
+            return state, system, jnp.zeros((), dtype=state.pos_c.dtype)
         iota = jax.lax.iota(dtype=int, size=state.N)
         pos = state.pos
         collider = _naive_collider(system.collider)
@@ -223,6 +226,14 @@ class NaiveSimulator(Collider):
         """
         if max_neighbors < 0:
             raise ValueError("max_neighbors must be non-negative")
+        if state.N == 0:
+            # No row to fill. The search cannot index an empty state.
+            return (
+                state,
+                system,
+                jnp.empty((0, max_neighbors), dtype=int),
+                jnp.asarray(False),
+            )
 
         # Preserve documented semantics: always return shape (N, max_neighbors),
         # padded with -1. Clamp `lax.top_k` when `max_neighbors` exceeds N.
