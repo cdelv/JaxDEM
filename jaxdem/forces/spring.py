@@ -376,7 +376,9 @@ def _sum_facet_forces(
         return evaluate(0, 0)
     if jnp.ndim(i) == 0 and jnp.ndim(j) == 0:
         dim = pos.shape[-1]
-        ang_dim = state.torque.shape[-1]
+        # The angular width, like ``evaluate``. ``state.torque`` is wider in a
+        # virial pass, so it cannot size this sum.
+        ang_dim = 1 if dim == 2 else 3
         z_f = jnp.zeros((dim,), dtype=pos.dtype)
         z_t = jnp.zeros((ang_dim,), dtype=pos.dtype)
         n_pairs = (
