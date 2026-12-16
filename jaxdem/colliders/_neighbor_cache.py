@@ -996,7 +996,14 @@ def _dense_sorted_search_pairs(
                             cur_l = cur_l + ok_rev.sum(axis=0, dtype=int)
                             return (cur_l, cur_rows, nbr_in), None
 
-                        init_l_cur = cur_s[safe_l]
+                        # A large row of this tile gets two kinds of entries in
+                        # this pass: the large members of the tile (forward
+                        # writes, at its row cursor) and the small rows
+                        # (reverse writes). Start the reverse writes after
+                        # the forward ones, or the two overwrite each other
+                        # and the pairs of two large members are lost.
+                        own_fwd, _ = large_pair_mask(lk, lk, lk_ok)
+                        init_l_cur = cur_s[safe_l] + own_fwd.sum(axis=1, dtype=int)
                         (final_l_cur, cur_s, nbr), _ = jax.lax.scan(
                             row_fill, (init_l_cur, cur_s, nbr), row_batches
                         )
