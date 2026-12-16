@@ -795,12 +795,22 @@ class State:
         pos : jax.typing.ArrayLike or None, optional
             Array of particle center of mass positions, equivalent to state.pos_c.
             Expected shape: `(..., N, dim)`.
-            If `None`, the method creates an empty state. With `dim=None`, shape is
-            `(0, 0)` (wildcard empty). With `dim=2|3`, shape is `(0, dim)`.
+            If `None` and you give no other per-particle argument, the method
+            creates an empty state. With `dim=None`, shape is `(0, 0)` (wildcard
+            empty). With `dim=2|3`, shape is `(0, dim)`.
+            If `None` and you give another per-particle argument (`rad`, `vel`,
+            `clump_id`, ...), the method takes the particle count and the batch
+            shape from that argument and puts every particle at the origin. The
+            dimension is `dim`, or else the one that a vector argument implies
+            (`pos_p`, `vel`, `force`, `facet_vertices`, `facet_vertices_extra`,
+            or `ang_vel`, `torque`, `inertia` with 1 component in 2D and 3 in
+            3D), or else 3. Arguments that disagree in shape or dimension raise
+            `ValueError`.
         dim : int or None, optional
-            Spatial dimension used only when `pos is None` to create an empty
-            state. Must be 2 or 3. If `None`, the method creates an empty state
-            with wildcard dimension semantics (it can merge with 2D or 3D states).
+            Spatial dimension, used only when `pos is None`. Must be 2 or 3.
+            If `None` and no argument implies a dimension, an empty state has
+            wildcard dimension semantics (it can merge with 2D or 3D states),
+            and a state with particles is 3D.
         pos_p : jax.typing.ArrayLike
             Vector relative to the center of mass (pos_p = pos - pos_c) in the
             principal reference frame. This field should be constant. Shape is `(..., N, dim)`.
@@ -842,7 +852,9 @@ class State:
             Expected shape: `(..., N, 1)` in 2D or `(..., N, 3)` in 3D.
         clump_id : jax.typing.ArrayLike or None, optional
             Unique identifiers for clumps. If `None`, defaults to
-            :func:`jnp.arange`. Expected shape: `(..., N)`.
+            :func:`jnp.arange`. Expected shape: `(..., N)`. The method relabels
+            the given ids to `0, 1, ...` in sorted order, for each batch member:
+            `[5, 5, 9]` becomes `[0, 0, 1]`.
         bond_id : jax.typing.ArrayLike or None, optional
             List of connected index values for each particle, storing the indices of
             the particles it is connected to. Pass a nested list
