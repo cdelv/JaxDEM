@@ -121,6 +121,14 @@ class ReflectSphereDomain(Domain):
         special case of this remaining-time correction. The restitution
         coefficient is :math:`e`.
 
+        With :math:`e<1`, a steady force such as gravity can press a free
+        sphere on the wall again in the same step, after its bounce. One bounce
+        for each step cannot hold that sphere: it would sink through the wall
+        by :math:`g\,\Delta t^2 (1-e) / (2(1+e))` each step. The method stops
+        such a sphere at the wall: :math:`r' \leftarrow \min(\max(r', l), u)`,
+        and the velocity toward the wall becomes zero. With :math:`e=1` there
+        is no rest, and the bounce is the only wall action.
+
         Parameters
         ----------
         state : State
@@ -167,10 +175,20 @@ class ReflectSphereDomain(Domain):
         dv = -(1.0 + e) * v_col * closing_mask
         dv_flat = jnp.where(state.fixed[:, None], 0.0, dv)
 
-        state.vel += dv_flat
-
-        state.pos_c += dv_flat * dt_remaining
-
+        vel = state.vel + dv_flat
+        pos_c = state.pos_c + dv_flat * dt_remaining
+        # Rest. With e < 1 a steady force can press a sphere on the wall again
+        # in the same step, after its bounce. That second meeting has no bounce:
+        # the sphere stops at the wall. Without this it sinks through the wall,
+        # a little each step.
+        again = (
+            (e < 1.0)
+            & closing_mask
+            & ~state.fixed[:, None]
+            & ((pos_c < lo) | (pos_c > hi))
+        )
+        state.vel = jnp.where(again & (vel * wall_sign < 0.0), 0.0, vel)
+        state.pos_c = jnp.where(again, jnp.clip(pos_c, lo, hi), pos_c)
         return state, system
 
 

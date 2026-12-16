@@ -131,6 +131,16 @@ class ReflectDomain(Domain):
         the post-impulse velocity change over the remaining
         :math:`(1 - \alpha) \Delta t` to correct positions and orientations.
 
+        **Resting Contact**
+
+        With :math:`e < 1`, a steady force such as gravity can press a contact
+        on the wall again in the same step, after its bounce. One bounce for
+        each step cannot hold that body: it would sink through the wall, a
+        little each step. The method stops such a contact at the wall. It
+        applies a second impulse with no restitution and the matching change
+        of position, both through the same rigid-body equations. With
+        :math:`e = 1` there is no rest, and the bounce is the only wall action.
+
         **Definitions**
 
         - :math:`\vec{r}_c`: Particle center of mass position (:attr:`jaxdem.State.pos_c <jaxdem.state.State.pos_c>`).
@@ -341,71 +351,77 @@ class ReflectDomain(Domain):
                 weight = active_mask
             j_magnitude *= weight * closing_mask
 
-            dv_particle = j_magnitude * inv_mass[..., None]
+            def kick(j: jax.Array) -> tuple[jax.Array, jax.Array]:
+                """Change of velocity of each body for impulses `j` at its members."""
+                dv_particle = j * inv_mass[..., None]
+                if state.dim == 2:
+                    jx, jy = j[..., 0], j[..., 1]
+                    jbx = c * jx + s * jy
+                    jby = -s * jx + c * jy
+                    d_omega_lab = (px * jby - py * jbx)[..., None] * inv_inertia
+                else:
+                    jx, jy, jz = j[..., 0], j[..., 1], j[..., 2]
+                    jbx = r00 * jx + r10 * jy + r20 * jz
+                    jby = r01 * jx + r11 * jy + r21 * jz
+                    jbz = r02 * jx + r12 * jy + r22 * jz
+                    dbx = (py * jbz - pz * jby) * i0
+                    dby = (pz * jbx - px * jbz) * i1
+                    dbz = (px * jby - py * jbx) * i2
+                    d_omega_lab = jnp.stack(
+                        (
+                            r00 * dbx + r01 * dby + r02 * dbz,
+                            r10 * dbx + r11 * dby + r12 * dbz,
+                            r20 * dbx + r21 * dby + r22 * dbz,
+                        ),
+                        axis=-1,
+                    )
+                update = jnp.concatenate((dv_particle, d_omega_lab), axis=-1)
+                if is_clumped:
+                    update = jax.ops.segment_sum(
+                        update, state.clump_id, num_segments=state.N
+                    )[state.clump_id]
+                update = jnp.where(state.fixed[..., None], 0.0, update)
+                return update[..., : state.dim], update[..., state.dim :]
 
-            if state.dim == 2:
-                jx, jy = j_magnitude[..., 0], j_magnitude[..., 1]
-                jbx = c * jx + s * jy
-                jby = -s * jx + c * jy
-                d_omega_lab = (px * jby - py * jbx)[..., None] * inv_inertia
-            else:
-                jx, jy, jz = (
-                    j_magnitude[..., 0],
-                    j_magnitude[..., 1],
-                    j_magnitude[..., 2],
-                )
-                jbx = r00 * jx + r10 * jy + r20 * jz
-                jby = r01 * jx + r11 * jy + r21 * jz
-                jbz = r02 * jx + r12 * jy + r22 * jz
-                dbx = (py * jbz - pz * jby) * i0
-                dby = (pz * jbx - px * jbz) * i1
-                dbz = (px * jby - py * jbx) * i2
-                d_omega_lab = jnp.stack(
-                    (
-                        r00 * dbx + r01 * dby + r02 * dbz,
-                        r10 * dbx + r11 * dby + r12 * dbz,
-                        r20 * dbx + r21 * dby + r22 * dbz,
-                    ),
-                    axis=-1,
-                )
+            def turned(q: Quaternion, theta: jax.Array) -> Quaternion:
+                if state.dim == 2:
+                    zero = jnp.zeros_like(theta)
+                    theta = jnp.concatenate([zero, zero, theta], axis=-1)
+                return Quaternion.unit(Quaternion.from_small_rotvec(theta) @ q)
 
-            if is_clumped:
-                velocity_update = jax.ops.segment_sum(
-                    jnp.concatenate((dv_particle, d_omega_lab), axis=-1),
-                    active_cid,
-                    num_segments=state.N,
-                )[state.clump_id]
-                velocity_update = jnp.where(
-                    state.fixed[..., None], 0.0, velocity_update
-                )
-                dv_flat = velocity_update[..., : state.dim]
-                d_omega_net_flat = velocity_update[..., state.dim :]
-            else:
-                free = ~state.fixed[..., None]
-                dv_flat = jnp.where(free, dv_particle, 0.0)
-                d_omega_net_flat = jnp.where(free, d_omega_lab, 0.0)
-
+            dv_flat, d_omega_net_flat = kick(j_magnitude)
             vel_out = state.vel + dv_flat
             ang_vel_out = state.ang_vel + d_omega_net_flat
             dt_remaining = (1.0 - alpha_clump_flat) * system.dt
             # ponytail: the rotation uses the earliest wall of the body. It is
             # exact for spheres (no wall torque); weight each axis' torque by its
             # own remaining time if clumps in corners need more accuracy.
-            delta_theta = d_omega_net_flat * jnp.max(
-                dt_remaining, axis=-1, keepdims=True
+            q_out = turned(
+                state.q,
+                d_omega_net_flat * jnp.max(dt_remaining, axis=-1, keepdims=True),
             )
-            if state.dim == 2:
-                delta_theta = jnp.concatenate(
-                    [
-                        jnp.zeros_like(delta_theta),
-                        jnp.zeros_like(delta_theta),
-                        delta_theta,
-                    ],
-                    axis=-1,
-                )
-            dq = Quaternion.from_small_rotvec(delta_theta)
-            q_out = Quaternion.unit(dq @ state.q)
             pos_c_out = state.pos_c + dv_flat * dt_remaining
+
+            # Rest. With e < 1 a steady force can press a contact on the wall
+            # again in the same step, after its bounce. That second meeting has
+            # no bounce: the contact stops at the wall. Without this the body
+            # sinks through the wall, a little each step.
+            lever = q_out.rotate(q_out, state.pos_p)
+            pos_out = pos_c_out + lever
+            left = jnp.maximum(
+                0.0, jnp.where(wall_sign > 0, lo - pos_out, pos_out - hi)
+            )
+            again = jnp.where(left > 0.0, weight * closing_mask * (e < 1.0), 0.0)
+            stop = again * wall_sign / denom
+            approach = jnp.minimum(
+                0.0, (vel_out + cross_3X3D_1X2D(ang_vel_out, lever)) * wall_sign
+            )
+            dv_rest, d_omega_rest = kick(-approach * stop)
+            move, turn = kick(left * stop)
+            vel_out = vel_out + dv_rest
+            ang_vel_out = ang_vel_out + d_omega_rest
+            pos_c_out = pos_c_out + move
+            q_out = turned(q_out, turn)
             return vel_out, ang_vel_out, q_out, pos_c_out
 
         state.vel, state.ang_vel, state.q, state.pos_c = jax.lax.cond(
