@@ -265,7 +265,11 @@ class ForceManager:
         """
         idx = jnp.asarray(idx, dtype=int)
         force = jnp.asarray(force, dtype=float)
-        force = jnp.zeros_like(system.force_manager.external_force).at[idx].add(force)
+        force = (
+            jnp.zeros_like(system.force_manager.external_force)
+            .at[..., idx, :]
+            .add(force)
+        )
         system.force_manager.external_force_com += force * is_com
         system.force_manager.external_force += force * (1.0 - is_com)
         return system
@@ -336,7 +340,9 @@ class ForceManager:
         idx = jnp.asarray(idx, dtype=int)
         torque = jnp.asarray(torque, dtype=float)
         torque = (
-            jnp.zeros_like(system.force_manager.external_torque).at[idx].add(torque)
+            jnp.zeros_like(system.force_manager.external_torque)
+            .at[..., idx, :]
+            .add(torque)
         )
         system.force_manager.external_torque += torque
         return system
