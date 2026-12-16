@@ -522,13 +522,17 @@ def _dense_sorted_traverse(
             @_eval_dense_maybe_pallas.defjvp
             def _eval_dense_jvp(primals: Any, tangents: Any) -> Any:
                 p_st, p_sy, p_ps, p_disc = primals
-                t_st, t_sy, t_ps, _ = tangents
+                t_st, t_sy, t_ps, t_disc = tangents
+                # The last member of ``disc`` is the unsorted state. The general
+                # branch gives it to ``fallback_fn``, so it needs its tangent:
+                # with all of ``disc`` held constant, the derivative of the
+                # forces was zero each time that branch ran.
                 return (
                     _eval_dense_maybe_pallas(p_st, p_sy, p_ps, p_disc),
                     jax.jvp(
-                        lambda a, b, c: eval_pure_dense(a, b, c, p_disc),
-                        (p_st, p_sy, p_ps),
-                        (t_st, t_sy, t_ps),
+                        lambda a, b, c, o: eval_pure_dense(a, b, c, (*p_disc[:-1], o)),
+                        (p_st, p_sy, p_ps, p_disc[-1]),
+                        (t_st, t_sy, t_ps, t_disc[-1]),
                     )[1],
                 )
 
