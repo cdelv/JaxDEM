@@ -135,9 +135,11 @@ class WCAShifted(ForceModel):
 
         # Force-shifted energy so that U(rc)=0 and dU/dr(rc)=0.
         # With rc=sigma: U(rc)=0 and U'(rc)=-24 eps/sigma, so add (r-sigma)*24 eps/sigma.
-        u_fs = u + (safe_r - sig) * (24.0 * eps / sig)
+        # A pair of radius zero has no contact. The guard keeps the division
+        # and its gradient finite, as in the force.
+        u_fs = u + (safe_r - sig) * (24.0 * eps / jnp.where(sig > 0.0, sig, 1.0))
 
-        return u_fs * mask
+        return jnp.where(mask, u_fs, 0.0)
 
     @property
     def required_material_properties(self) -> tuple[str, ...]:
