@@ -266,8 +266,9 @@ def test_physical_relaxation_evaluates_energy_once(monkeypatch, optimizer):
         np.testing.assert_allclose(
             result[0].pos_c, [[shift, 0], [0.9 - shift, 0]], rtol=3e-6, atol=2e-8
         )
+        # minimize returns the total energy of the pair, k * delta**2 / 2.
         np.testing.assert_allclose(
-            result[3], overlaps[-1] ** 2 / 4, rtol=3e-6, atol=1e-9
+            result[3], overlaps[-1] ** 2 / 2, rtol=3e-6, atol=1e-9
         )
     finally:
         routines.minimize.clear_cache()
