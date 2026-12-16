@@ -703,18 +703,24 @@ def _eval_gather(
     )
     op_offset = operand.offset if isinstance(operand, _MemView) else 0
     idx_lanes = indices.lanes
+    # The index is clamped for each mode, so that each load is in bounds. Fill
+    # mode then replaces a slice with a start out of bounds, as XLA does.
+    fill = params.get("mode") == jax.lax.GatherScatterMode.FILL_OR_DROP
 
     out_elems: list[jax.Array] = []
     for out_c in itertools.product(*map(range, out_shape)):
         b_coord = tuple(out_c[d] for d in batch_out_dims)
         starts: list[int | jax.Array] = [0] * len(operand.shape)
+        in_bounds: jax.Array | bool = True
         for ob_d, ib_d in zip(op_batch_dims, idx_batch_dims):
             starts[ob_d] = b_coord[ib_d]
         for k, op_d in enumerate(start_index_map):
             idx_c = b_coord[:index_vector_dim] + (k,) + b_coord[index_vector_dim:]
-            starts[op_d] = _clip_index(
-                idx_lanes[idx_c], operand.shape[op_d] - slice_sizes[op_d]
-            )
+            max_start = operand.shape[op_d] - slice_sizes[op_d]
+            if fill:
+                iv = idx_lanes[idx_c]
+                in_bounds = in_bounds & (iv >= 0) & (iv <= max_start)
+            starts[op_d] = _clip_index(idx_lanes[idx_c], max_start)
         for off_pos, op_d in enumerate(rem_op_dims):
             starts[op_d] = starts[op_d] + out_c[offset_dims[off_pos]]
 
@@ -726,15 +732,19 @@ def _eval_gather(
         if isinstance(operand, _MemView):
             if isinstance(addr, int):
                 v = rv.scalar(operand.ref_name, addr)
-                out_elems.append(v != 0 if operand.is_bool else v)
+                elem = v != 0 if operand.is_bool else v
             else:
-                out_elems.append(_load_mem_elem(operand, addr, rv, mask))
+                elem = _load_mem_elem(operand, addr, rv, mask)
         else:
-            out_elems.append(
+            elem = (
                 operand.flat()[addr]
                 if isinstance(addr, int)
                 else _lookup_reg_elem(operand, addr)
             )
+        if fill:
+            fill_value = jnp.asarray(params["fill_value"], dtype=operand.dtype)
+            elem = jnp.where(in_bounds, elem, fill_value)
+        out_elems.append(elem)
     return _reg(out_shape, operand.dtype, out_elems)
 
 
@@ -763,6 +773,12 @@ def _eval_scatter(
     op_strides = _c_strides(operand.shape)
     comb = _SCATTER_OPS[name]
     out_elems = operand.flat()
+    # Clip mode moves a window that is out of bounds to the edge, as XLA does.
+    # Each other mode drops its update.
+    clip = params.get("mode") == jax.lax.GatherScatterMode.CLIP
+    window = [1] * len(operand.shape)
+    for w_pos, op_d in enumerate(rem_op_dims):
+        window[op_d] = updates.shape[update_window_dims[w_pos]]
 
     for upd_c in itertools.product(*map(range, updates.shape)):
         u_val = updates.lanes[upd_c]
@@ -774,7 +790,10 @@ def _eval_scatter(
         for k, op_d in enumerate(scatter_dims_map):
             idx_c = b_coord[:index_vector_dim] + (k,) + b_coord[index_vector_dim:]
             iv = indices.lanes[idx_c]
-            in_bounds = in_bounds & (iv >= 0) & (iv < operand.shape[op_d])
+            if clip:
+                iv = _clip_index(iv, operand.shape[op_d] - window[op_d])
+            else:
+                in_bounds = in_bounds & (iv >= 0) & (iv < operand.shape[op_d])
             op_c[op_d] = iv
         for w_pos, op_d in enumerate(rem_op_dims):
             op_c[op_d] = op_c[op_d] + upd_c[update_window_dims[w_pos]]
