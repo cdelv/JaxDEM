@@ -113,7 +113,7 @@ print("Custom force model:", type(system.force_model).__name__, "| force[0]:", s
 # ~~~~~~~~~~~~~
 # Subclass :py:class:`~jaxdem.domains.Domain` and override
 # :py:meth:`~jaxdem.domains.Domain.apply` (and/or ``displacement``, ``shift``).
-# This example shifts coordinates so their geometric mean sits at the origin
+# This example shifts coordinates so their mean (the centroid) sits at the origin
 # whenever :py:meth:`~jaxdem.domains.Domain.apply` runs:
 
 
