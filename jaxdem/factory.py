@@ -34,8 +34,13 @@ def _normalize_key(key: str) -> str:
 
     The factory normalizes keys at registration and at lookup, so any spelling
     style (``"CellList"``, ``"cell_list"``, ``"celllist"``) resolves to the
-    same registered class.
+    same registered class. A key that is not a string raises ``TypeError``.
     """
+    if not isinstance(key, str):
+        raise TypeError(
+            f"A registry key must be a string. Got {key!r} of type "
+            f"{type(key).__name__}."
+        )
     return key.replace(" ", "").replace("_", "").replace("-", "").lower()
 
 
