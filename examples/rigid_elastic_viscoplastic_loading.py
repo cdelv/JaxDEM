@@ -82,7 +82,9 @@ def loading_and_drag(pos: jax.Array, state: jdem.State, system: jdem.System):
 #   offset in ``pos_p=vertices``, shares ``clump_id=0``, and repeats the
 #   **total** body mass ``1.0`` on every slot.
 # * **Deformable particle:** each node is an independent vertex at
-#   ``pos=vertices`` with **nodal** mass ``1 / N`` and ``bond_id`` connectivity.
+#   ``pos=vertices`` with **nodal** mass ``1 / N``. ``bond_id`` is a neighbor
+#   list, not a body label: row ``i`` holds the indices of the other nodes of
+#   the grain, so that a collider skips the contacts inside the grain.
 
 
 def make_experiment(kind: str) -> tuple[jdem.State, jdem.System]:
@@ -101,7 +103,7 @@ def make_experiment(kind: str) -> tuple[jdem.State, jdem.System]:
             pos=vertices,
             mass=jnp.full(N, 1.0 / N),
             rad=jnp.full(N, 0.08),
-            bond_id=jnp.zeros(N, dtype=int),
+            bond_id=[[j for j in range(N) if j != i] for i in range(N)],
         )
         model = jdem.BondedForceModel.create(
             "deformable_particle_model"
