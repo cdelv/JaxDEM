@@ -7,6 +7,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
+import operator
 from functools import partial
 
 import numpy as np
@@ -74,8 +75,8 @@ def radial_distribution(
     ------
     ValueError
         If ``positions`` has no frame axis, no frame or no particle, if its
-        last axis is not 2 or 3 long, or if ``r_max`` or ``bins`` is not
-        positive.
+        last axis is not 2 or 3 long, if ``r_max`` is not positive, or if
+        ``bins`` is not a whole number of at least 1.
     """
     positions = jnp.asarray(positions)
     if positions.ndim < 3 or positions.shape[0] == 0 or positions.shape[-2] == 0:
@@ -89,6 +90,10 @@ def radial_distribution(
             "positions must have 2 or 3 coordinates for each particle, got "
             f"{positions.shape[-1]}"
         )
+    try:
+        bins = operator.index(bins)
+    except TypeError:
+        raise ValueError(f"bins must be a whole number, got {bins!r}") from None
     if bins < 1:
         raise ValueError(f"bins must be at least 1, got {bins}")
     if not r_max > 0:
