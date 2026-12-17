@@ -100,8 +100,9 @@ def _checkpoint_tree(tree: Any) -> Any:
     """Omit empty array payloads and unwrap typed PRNG keys.
 
     Orbax can store neither. Empty shapes, dtypes and key types are recovered
-    from the reconstructed target. Runtime histories remain arrays, including
-    for stateless laws.
+    from the reconstructed target (the System metadata has ``key_impl`` for a
+    typed ``System.key``). Runtime histories remain arrays, including for
+    stateless laws.
     """
 
     def storable(x: Any) -> Any:
@@ -317,6 +318,9 @@ def _state_system_args(state: State, system: System) -> dict[str, Any]:
     )
     system_metadata["state_shape"] = tuple(lane_state.pos.shape)
     system_metadata["bond_id_shape"] = tuple(lane_state.bond_id.shape)
+    if _is_key(lane_system.key):
+        # Only for a typed key: the metadata of a raw key stays as it was.
+        system_metadata["key_impl"] = str(jax.random.key_impl(lane_system.key))
 
     if system.minimizer is not None:
         constructor_fn = getattr(system.minimizer, "_constructor", None)
@@ -373,6 +377,10 @@ def _load_state_system(
         system_metadata.get("state_shape", state_shape)
     )
     bond_id_shape = system_metadata.pop("bond_id_shape", None)
+    key_impl = system_metadata.pop("key_impl", None)
+    if key_impl is not None:
+        # The saved key was typed: the restore fills the data of this one.
+        system_metadata["key"] = jax.random.key(0, impl=key_impl)
     state_kw: dict[str, Any] = {
         "only_spheres": metadata.state_metadata.get("only_spheres", False)
     }
