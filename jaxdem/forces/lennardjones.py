@@ -70,9 +70,18 @@ class LennardJones(ForceModel):
 
     @staticmethod
     def Create(cutoff_ratio: float = 2.5) -> LennardJones:
-        """Create an LJ law with a positive finite cutoff measured in pair sigma."""
+        """Create an LJ law with a positive finite cutoff measured in pair sigma.
+
+        Only a concrete value is checked: a value traced by ``jax.jit`` or
+        ``jax.vmap`` passes.
+        """
         cutoff = jnp.asarray(cutoff_ratio, dtype=float)
-        if cutoff.ndim != 0 or not bool(jnp.isfinite(cutoff) & (cutoff > 0)):
+        # float() reads the value: under jax.jit and jax.vmap a jax.numpy test
+        # is traced.
+        if cutoff.ndim != 0 or (
+            not isinstance(cutoff, jax.core.Tracer)
+            and not 0 < float(cutoff) < float("inf")
+        ):
             raise ValueError("cutoff_ratio must be a positive finite scalar.")
         return LennardJones(cutoff_ratio=cutoff)
 
