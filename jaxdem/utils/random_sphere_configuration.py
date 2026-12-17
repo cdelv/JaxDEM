@@ -33,9 +33,30 @@ def _broadcast(arr: Any, is_scalar: bool) -> jax.Array:
     return arr
 
 
-def _broadcast_system_axis(arr: jax.Array, size: int) -> jax.Array:
-    assert not (arr.shape[0] != size and arr.shape[0] != 1)
+def _broadcast_system_axis(arr: jax.Array, size: int, name: str) -> jax.Array:
+    if arr.shape[0] not in (size, 1):
+        raise ValueError(
+            f"{name} has {arr.shape[0]} systems, but another argument has {size}. "
+            "Each argument must have the same number of systems, or one."
+        )
     return jnp.broadcast_to(arr, (size, arr.shape[1]))
+
+
+def _check_particle_radii(particle_radii: jax.Array, dim: int) -> None:
+    """Refuse radii that give a system no volume: the box size comes from it.
+
+    The count is static. Only concrete values are checked: a tracer passes.
+    """
+    if particle_radii.shape[-1] == 0:
+        raise ValueError("particle_radii must hold at least one radius: it is empty.")
+    if isinstance(particle_radii, jax.core.Tracer):
+        return
+    total = np.sum(np.asarray(_hypersphere_volume(particle_radii, dim)), axis=-1)
+    if not bool(np.all(np.isfinite(total) & (total > 0.0))):
+        raise ValueError(
+            "particle_radii must be finite and give each system a positive total "
+            f"volume, got a total volume of {total.tolist()}."
+        )
 
 
 def _check_phi_and_box_aspect(phi: Any, box_aspect: Any) -> None:
@@ -145,7 +166,9 @@ def random_sphere_configuration(
     Raises
     ------
     ValueError
-        If ``phi`` or an entry of ``box_aspect`` is not finite and positive.
+        If ``phi`` or an entry of ``box_aspect`` is not finite and positive,
+        or if ``particle_radii`` is empty, is not finite, or gives a system
+        no positive total volume.
     RuntimeError
         If any sphere system fails mechanical relaxation.
 
@@ -181,9 +204,11 @@ def random_sphere_configuration(
     N_systems = max(
         arr.shape[0] for arr in [particle_radii_arr, phi_arr, box_aspect_arr]
     )
-    particle_radii_arr = _broadcast_system_axis(particle_radii_arr, N_systems)
-    phi_arr = _broadcast_system_axis(phi_arr, N_systems)
-    box_aspect_arr = _broadcast_system_axis(box_aspect_arr, N_systems)
+    particle_radii_arr = _broadcast_system_axis(
+        particle_radii_arr, N_systems, "particle_radii"
+    )
+    phi_arr = _broadcast_system_axis(phi_arr, N_systems, "phi")
+    box_aspect_arr = _broadcast_system_axis(box_aspect_arr, N_systems, "box_aspect")
 
     N = particle_radii_arr.shape[1]
 
@@ -278,7 +303,9 @@ def minimize_sphere_configuration(
     Raises
     ------
     ValueError
-        If ``phi`` or an entry of ``box_aspect`` is not finite and positive.
+        If ``phi`` or an entry of ``box_aspect`` is not finite and positive,
+        or if ``particle_radii`` is empty, is not finite, or gives a system
+        no positive total volume.
     RuntimeError
         If any sphere system fails mechanical relaxation.
     """
@@ -300,6 +327,7 @@ def minimize_sphere_configuration(
         )
 
     particle_radii_arr = _broadcast(particle_radii, is_scalar=False)
+    _check_particle_radii(particle_radii_arr, dim)
     phi_arr = _broadcast(phi, is_scalar=True)
     box_aspect_arr = _broadcast(box_aspect_input, is_scalar=False)
 
@@ -323,9 +351,11 @@ def minimize_sphere_configuration(
     N_systems = max(
         arr.shape[0] for arr in [particle_radii_arr, phi_arr, box_aspect_arr, pos_arr]
     )
-    particle_radii_arr = _broadcast_system_axis(particle_radii_arr, N_systems)
-    phi_arr = _broadcast_system_axis(phi_arr, N_systems)
-    box_aspect_arr = _broadcast_system_axis(box_aspect_arr, N_systems)
+    particle_radii_arr = _broadcast_system_axis(
+        particle_radii_arr, N_systems, "particle_radii"
+    )
+    phi_arr = _broadcast_system_axis(phi_arr, N_systems, "phi")
+    box_aspect_arr = _broadcast_system_axis(box_aspect_arr, N_systems, "box_aspect")
     if pos_arr.shape[0] == 1 and N_systems > 1:
         pos_arr = jnp.broadcast_to(pos_arr, (N_systems, *pos_arr.shape[1:]))
     if pos_arr.shape[0] != N_systems:

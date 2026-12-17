@@ -144,9 +144,10 @@ class PlasticPerimeterDeformableParticleModel(DeformableParticleModel):
             else:
                 edges_id_arr = jnp.zeros(base.edges.shape[0], dtype=int)
 
-            assert (
-                edges_id_arr.shape == base.edges.shape[:-1]
-            ), f"edges_id.shape={edges_id_arr.shape} does not match edges.shape[:-1]={base.edges.shape[:-1]}."
+            if edges_id_arr.shape != base.edges.shape[:-1]:
+                raise ValueError(
+                    f"edges_id.shape={edges_id_arr.shape} does not match edges.shape[:-1]={base.edges.shape[:-1]}. edges.shape={base.edges.shape}."
+                )
 
             num_bodies = int(jnp.max(edges_id_arr)) + 1 if edges_id_arr.size else 0
             tau_s_arr = _broadcast_tau_s(tau_s, (num_bodies,))

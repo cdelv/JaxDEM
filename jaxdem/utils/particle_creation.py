@@ -299,8 +299,9 @@ def create_ga_state(
     N : int
         Number of bodies.
     nv : int
-        Number of surface asperities of each body. A solid core adds one
-        more sphere to each body.
+        Number of surface asperities of each body, at least 1 (a
+        ``mesh_type`` can need more). A solid core adds one more sphere to
+        each body.
     dim : int
         Spatial dimension, 2 or 3.
     particle_radius : float
@@ -400,6 +401,10 @@ def create_ga_state(
             f"asperity_radius ({asperity_radius}) must be smaller than "
             f"particle_radius ({particle_radius}) so the core radius "
             "stays positive."
+        )
+    if nv < 1:
+        raise ValueError(
+            f"nv must be at least 1 (a mesh_type can need more), got nv={nv}."
         )
     if seed is None:
         seed = np.random.randint(0, 1000000000)
@@ -743,6 +748,8 @@ def distribute_bodies(
         The input state with per-body translation and (optionally) per-body
         random orientation applied, and the periodic box size vector.
     """
+    if state.N == 0:
+        raise ValueError("state must hold at least one particle: it is empty.")
     if seed is None:
         seed = int(np.random.randint(0, int(1e9)))
 
