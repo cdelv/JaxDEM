@@ -25,6 +25,7 @@ from orbax.checkpoint.checkpoint_managers import (
     save_decision_policy as save_decision_policy_lib,
 )
 
+from ..factory import _LIBRARY_FRAMES
 from ..material_matchmakers import MaterialMatchmaker
 from ..materials import MaterialTable
 from ..state import State
@@ -261,7 +262,7 @@ def _deserialize_force_functions(
                 "The loaded system will not include this custom force. "
                 "Define force functions in an importable module to enable "
                 "cross-script checkpoint portability.",
-                stacklevel=3,
+                skip_file_prefixes=_LIBRARY_FRAMES,
             )
             continue
 
@@ -279,7 +280,7 @@ def _deserialize_force_functions(
                 warnings.warn(
                     f"Could not restore energy function '{energy_path}': {exc}. "
                     "The loaded force will use zero custom energy.",
-                    stacklevel=3,
+                    skip_file_prefixes=_LIBRARY_FRAMES,
                 )
 
         is_com = bool(item.get("is_com", False))
@@ -331,7 +332,7 @@ def _state_system_args(state: State, system: System) -> dict[str, Any]:
                     f"Minimizer constructor '{constructor_fn.__name__}' is defined in __main__. "
                     "It will not be restorable from a different script. "
                     "Define it in an importable module instead.",
-                    stacklevel=3,
+                    skip_file_prefixes=_LIBRARY_FRAMES,
                 )
 
     return {
@@ -463,7 +464,7 @@ def _load_state_system(
                 warnings.warn(
                     "Ignoring saved minimizer arguments no longer accepted "
                     f"by {constructor_path}: {', '.join(dropped)}",
-                    stacklevel=3,
+                    skip_file_prefixes=_LIBRARY_FRAMES,
                 )
             system_metadata["minimizer"] = constructor
             system_metadata["minimizer_kw"] = kw
@@ -486,7 +487,7 @@ def _load_state_system(
                 warnings.warn(
                     f"Could not restore legacy callback '{callback_name}' from "
                     f"'{callback_path}'; using the default callback.",
-                    stacklevel=3,
+                    skip_file_prefixes=_LIBRARY_FRAMES,
                 )
                 system_metadata.pop(callback_name, None)
 
@@ -691,7 +692,7 @@ class BaseCheckpointManager:
                 f"The checkpoint of step {step} was not saved: {self.directory} "
                 f"holds step {latest}, and a step is saved only when it is "
                 "above the latest saved step.",
-                stacklevel=4,
+                skip_file_prefixes=_LIBRARY_FRAMES,
             )
 
     def _init_loader_manager(self) -> None:
@@ -1083,7 +1084,7 @@ class CheckpointTrainerWriter(BaseCheckpointManager):
             warnings.warn(
                 f"A checkpoint for step {step} already exists in "
                 f"{self.directory}. It was not replaced.",
-                stacklevel=2,
+                skip_file_prefixes=_LIBRARY_FRAMES,
             )
             return
 

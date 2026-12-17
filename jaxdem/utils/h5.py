@@ -38,6 +38,7 @@ from .serialization_schema import (
     make_serialization_manifest,
     serialization_schema_version,
 )
+from ..factory import _LIBRARY_FRAMES
 from ..forces.force_manager import ForceManager
 
 if TYPE_CHECKING:
@@ -87,8 +88,11 @@ def _import_qualname(s: str) -> Any:
 
 
 def _warn(kind: str, msg: str) -> None:
-    # Larger stacklevel so warnings point at user's save/load call.
-    warnings.warn(f"h5: {kind}: {msg}", RuntimeWarning, stacklevel=6)
+    # The depth of this call changes with the saved object, so no fixed stack
+    # level names the save or load call of the user.
+    warnings.warn(
+        f"h5: {kind}: {msg}", RuntimeWarning, skip_file_prefixes=_LIBRARY_FRAMES
+    )
 
 
 def _is_array(x: Any) -> bool:
