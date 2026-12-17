@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 import dataclasses
 import math
@@ -310,11 +311,28 @@ def _random_velocities_snapshot(
     return vel, jnp.where(free, ang_vel, state.ang_vel)
 
 
+def _host_value(value: Any) -> Any:
+    """NumPy value of a concrete argument, or ``None`` for a traced one.
+
+    A value check reads this. A traced argument has no value and gets no
+    check, so that ``jax.jit`` and ``jax.vmap`` work. Inside ``jax.jit`` a
+    comparison of a concrete JAX array is traced too: the NumPy value is not.
+    """
+    return None if isinstance(value, jax.core.Tracer) else np.asarray(value)
+
+
+def _validate_k_B(k_B: Any) -> None:
+    """Reject a concrete Boltzmann constant that is not finite and positive."""
+    number = _host_value(k_B)
+    if number is not None and (not math.isfinite(number) or number <= 0):
+        raise ValueError("`k_B` must be finite and positive.")
+
+
 def compute_temperature(
     state: State,
     can_rotate: bool = True,
     subtract_drift: bool = False,
-    k_B: float = 1.0,
+    k_B: float | jax.Array = 1.0,
 ) -> jax.Array:
     """Compute the temperature ``2 KE / (k_B n_dof)`` of the free bodies.
 
@@ -331,12 +349,17 @@ def compute_temperature(
         If True, do not count the center-of-mass translation as a degree of
         freedom. Use this when the total momentum is constrained to zero.
         The kinetic energy itself is unchanged.
-    k_B : float, optional
+    k_B : float or jax.Array, optional
         Boltzmann constant (default is 1.0).
 
+    Raises
+    ------
+    ValueError
+        If `k_B` is not finite and positive. A traced `k_B` (under
+        ``jax.jit`` or ``jax.vmap``) is not checked.
+
     """
-    if not math.isfinite(k_B) or k_B <= 0:
-        raise ValueError("`k_B` must be finite and positive.")
+    _validate_k_B(k_B)
     n_dof, _, _ = count_dynamic_dofs(state, can_rotate, subtract_drift)
     free, _ = _map_snapshots(_free_bodies_snapshot, state)
     ke = jnp.sum(
@@ -350,21 +373,24 @@ def compute_temperature(
     return jnp.where(n_dof > 0, 2 * ke / (k_B * safe_dof), 0.0)
 
 
-def _validate_temperature(target_temperature: float, k_B: float) -> None:
-    """Reject invalid thermal setup before changing velocities."""
-    if not math.isfinite(target_temperature) or target_temperature < 0:
+def _validate_temperature(target_temperature: Any, k_B: Any) -> None:
+    """Reject invalid thermal setup before changing velocities.
+
+    A traced value is not checked.
+    """
+    target = _host_value(target_temperature)
+    if target is not None and (not math.isfinite(target) or target < 0):
         raise ValueError("`target_temperature` must be finite and nonnegative.")
-    if not math.isfinite(k_B) or k_B <= 0:
-        raise ValueError("`k_B` must be finite and positive.")
+    _validate_k_B(k_B)
 
 
 def set_temperature(
     state: State,
-    target_temperature: float,
+    target_temperature: float | jax.Array,
     can_rotate: bool = True,
     subtract_drift: bool = False,
     seed: int | jax.Array = 0,
-    k_B: float = 1.0,
+    k_B: float | jax.Array = 1.0,
 ) -> State:
     """Draw Maxwell-Boltzmann velocities at exactly the desired temperature.
 
@@ -378,7 +404,7 @@ def set_temperature(
     ----------
     state : State
         Current simulation state, with any leading batch or trajectory axes.
-    target_temperature : float
+    target_temperature : float or jax.Array
         Desired target temperature.
     can_rotate : bool, optional
         Whether to thermalize rigid body rotations. Angular velocities are
@@ -388,8 +414,15 @@ def set_temperature(
         not count it as a degree of freedom.
     seed : int | jax.Array, optional
         Integer seed or PRNG key.
-    k_B : float, optional
+    k_B : float or jax.Array, optional
         Boltzmann constant (default is 1.0).
+
+    Raises
+    ------
+    ValueError
+        If `target_temperature` is negative or not finite, or `k_B` is not
+        finite and positive. A traced value (under ``jax.jit`` or
+        ``jax.vmap``) is not checked.
 
     """
     _validate_temperature(target_temperature, k_B)
@@ -422,10 +455,10 @@ def _temperature_scale(temperature: jax.Array, target: jax.Array | float) -> jax
 
 def scale_to_temperature(
     state: State,
-    target_temperature: float,
+    target_temperature: float | jax.Array,
     can_rotate: bool = True,
     subtract_drift: bool = False,
-    k_B: float = 1.0,
+    k_B: float | jax.Array = 1.0,
 ) -> State:
     """Scale the velocities of the free bodies to a desired temperature.
 
@@ -434,7 +467,7 @@ def scale_to_temperature(
     state : State
         Current simulation state. Each snapshot of a stacked state is scaled
         independently.
-    target_temperature : float
+    target_temperature : float or jax.Array
         Desired target temperature.
     can_rotate : bool, optional
         Whether rotations count toward the temperature. Angular velocities
@@ -442,8 +475,15 @@ def scale_to_temperature(
     subtract_drift : bool, optional
         If True, remove the center-of-mass velocity of the free bodies and do
         not count it as a degree of freedom.
-    k_B : float, optional
+    k_B : float or jax.Array, optional
         Boltzmann's constant (default is 1.0).
+
+    Raises
+    ------
+    ValueError
+        If `target_temperature` is negative or not finite, or `k_B` is not
+        finite and positive. A traced value (under ``jax.jit`` or
+        ``jax.vmap``) is not checked.
 
     """
     _validate_temperature(target_temperature, k_B)
