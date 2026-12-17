@@ -66,9 +66,26 @@ def radial_distribution(
     r : numpy.ndarray
         Bin centers, shape ``(bins,)``.
     g : jax.Array
-        Distribution of shape ``(..., bins)``, one for an ideal gas.
+        Distribution of shape ``(..., bins)``, one for an ideal gas. It is NaN
+        where no pair exists, as for one particle: the ratio of zero pairs to
+        the zero pairs of the ideal gas has no value.
+
+    Raises
+    ------
+    ValueError
+        If ``positions`` has no frame axis or no particle, or if ``r_max`` or
+        ``bins`` is not positive.
     """
     positions = jnp.asarray(positions)
+    if positions.ndim < 3 or positions.shape[-2] == 0:
+        raise ValueError(
+            "positions must have shape (frames, ..., N, dim) with at least one "
+            f"particle, got {positions.shape}"
+        )
+    if bins < 1:
+        raise ValueError(f"bins must be at least 1, got {bins}")
+    if not r_max > 0:
+        raise ValueError(f"r_max must be positive, got {r_max}")
     frames, *batch, n, dim = positions.shape
     box = jnp.broadcast_to(jnp.asarray(box), (*batch, dim)).reshape(-1, dim)
     if r_max > 0.5 * float(jnp.min(box)) * (1 + 1e-6):

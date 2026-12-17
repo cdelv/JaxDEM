@@ -43,6 +43,8 @@ def log_steps(
     """
     if not 1 <= shortest <= period <= total:
         raise ValueError("shortest, period and total must increase from 1")
+    if not per_decade > 0:
+        raise ValueError(f"per_decade must be positive, got {per_decade}")
     points = 1 + int(np.ceil(per_decade * np.log10(period / shortest)))
     offsets = np.rint(np.geomspace(shortest, period, points)).astype(int)
     steps = np.arange(0, total, period)[:, None] + np.append(0, offsets)
@@ -118,6 +120,12 @@ def _pair_means(
         if cage is not None:
             end = cage_relative(start, end, **cage)
         values = kernel(start, end, **params)
+        if not -values.ndim <= axis < values.ndim:
+            # Shapes are static: this check runs one time, when jax traces.
+            raise ValueError(
+                "data must have shape (frames, ..., N, dim): the kernel returned "
+                f"shape {values.shape} for one frame, which has no particle axis"
+            )
         if mask is None:
             return jnp.mean(values, axis=axis)
         weight = mask.reshape(mask.shape + (1,) * (values.ndim - axis - 1))
