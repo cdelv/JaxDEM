@@ -645,6 +645,7 @@ class BaseCheckpointManager:
 
     directory: Path | str = Path("./checkpoints")
     checkpointer: ocp.CheckpointManager = field(init=False)
+    _closed: bool = field(default=False, init=False, repr=False, compare=False)
 
     def _prepare_directory(self, clean: bool = False) -> None:
         """Resolve ``self.directory`` and create it if needed.
@@ -694,6 +695,16 @@ class BaseCheckpointManager:
             self.directory,
             options=options,
         )
+
+    def _check_open(self) -> None:
+        """Refuse a save after ``close``, before anything is written.
+
+        Orbax takes a save on a closed manager with no error: it leaves a
+        ``<step>.orbax-checkpoint-tmp`` directory that never becomes a
+        checkpoint, and the exit of the process then waits for it.
+        """
+        if self._closed:
+            raise RuntimeError("Cannot save to a closed writer")
 
     def _save(self, step: int, **items: Any) -> None:
         """Save ``items`` at ``step``, and warn when the step is too old.
@@ -749,6 +760,12 @@ class BaseCheckpointManager:
 
     @partial(jax.named_call, name="close")
     def close(self) -> None:
+        """Wait for the pending saves and close the Orbax manager.
+
+        A ``save`` after this call raises ``RuntimeError``. A second call
+        does nothing more.
+        """
+        self._closed = True
         try:
             self.checkpointer.wait_until_finished()
         finally:
@@ -831,7 +848,13 @@ class CheckpointWriter(BaseCheckpointManager):
         system : System
             The current system configuration.
 
+        Raises
+        ------
+        RuntimeError
+            If the writer is closed.
+
         """
+        self._check_open()
         self._save(int(jnp.max(system.step_count)), **_state_system_args(state, system))
 
 
@@ -916,8 +939,10 @@ class CheckpointModelWriter(BaseCheckpointManager):
         contain JSON-serializable fields. The writer adds ``model_type``
         to the metadata. The writer skips a step that does not exceed the
         latest step in the directory, and warns. A step that ``save_every``
-        excludes is skipped with no message.
+        excludes is skipped with no message. A closed writer raises
+        ``RuntimeError``.
         """
+        self._check_open()
         from flax import nnx
 
         model_metadata = model.metadata
@@ -1090,7 +1115,13 @@ class CheckpointTrainerWriter(BaseCheckpointManager):
             Save even when ``save_every`` excludes this step. An existing
             step is never replaced.
 
+        Raises
+        ------
+        RuntimeError
+            If the writer is closed, also for a step that would be skipped.
+
         """
+        self._check_open()
         from ..rl.env_wrappers import _wrapper_chain
 
         step = int(step)
