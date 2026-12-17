@@ -158,6 +158,11 @@ class CompressionResult:
     reason: CompressionReason
     minimizer_reason: TerminationReason
 
+    @property
+    def converged(self) -> bool:
+        """Whether ``reason`` is ``CompressionReason.TARGET_REACHED``."""
+        return self.reason == CompressionReason.TARGET_REACHED
+
     def __iter__(self) -> Iterator[Any]:
         yield self.state
         yield self.system
