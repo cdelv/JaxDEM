@@ -143,7 +143,11 @@ def _trainer_batch_shape(key: Any) -> tuple[int, ...]:
 
 
 def _restore_layout_target(target: Any, saved: Any, *, legacy_facets: bool) -> Any:
-    """Match old trees only where a known additive facet field is absent."""
+    """Match old trees only where a known additive facet field is absent.
+
+    A Python number of the target becomes an array where the checkpoint
+    holds an array, so that the leaf comes back as it was saved.
+    """
     serialized = ocp.tree.serialize_tree(
         _checkpoint_tree(target), keep_empty_nodes=True
     )
@@ -182,6 +186,14 @@ def _restore_layout_target(target: Any, saved: Any, *, legacy_facets: bool) -> A
                 align(child, metadata[index], original[index])
                 for index, child in enumerate(value)
             )
+        if (
+            isinstance(value, (bool, int, float))
+            and type(metadata) is ocp.metadata.ArrayMetadata
+        ):
+            # A number that ``create`` keeps as a Python number was an array
+            # at the save (each leaf is one after a step): restore an array.
+            # A number that was saved as a number has a ``ScalarMetadata``.
+            return jnp.asarray(value, dtype=metadata.dtype)
         return value
 
     return align(serialized, saved, target)
