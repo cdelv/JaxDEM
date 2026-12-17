@@ -441,8 +441,8 @@ class Factory(ABC):
         KeyError
             If the factory's registry does not contain the provided `key`.
         TypeError
-            If required constructor arguments are missing or the selected
-            constructor rejects an argument.
+            If `key` is not a string, if required constructor arguments are
+            missing, or if the selected constructor rejects an argument.
 
         Example
         -------
@@ -453,6 +453,12 @@ class Factory(ABC):
         Bar(value=42)
 
         """
+        if not isinstance(key, str):
+            raise TypeError(
+                f"{cls.__name__}.create needs the registered name of a "
+                f"{cls.__name__} as a string. Got {key!r} of type "
+                f"{type(key).__name__}. Available: {list(cls._registry)}"
+            )
         try:
             sub_cls = cls._registry[_normalize_key(key)]
         except KeyError as err:
