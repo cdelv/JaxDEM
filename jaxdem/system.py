@@ -887,8 +887,42 @@ class System:
             )
 
     def validate(self, state: State, *, strict_clumps: bool = True) -> None:
-        """Run opt-in host validation for a state against this system."""
+        """Run opt-in host validation for a state against this system.
+
+        Raises ``ValueError`` if the system was made for another number of
+        particles or another dimension than ``state``, if a system value is
+        not finite (``dt``, ``time``, the domain box, the gravity, the queued
+        loads), or if :meth:`State.validate <jaxdem.state.State.validate>`
+        refuses the state. Leading batch axes are not compared. A traced
+        gravity or load has no value check.
+        """
         self.collider.validate_domain(self.domain)
+        # The load buffers have the shape of the state that the system was
+        # made for. With another state, the first step stops in a broadcast.
+        manager = self.force_manager
+        for name, width in (
+            ("external_force", state.dim),
+            ("external_force_com", state.dim),
+            ("external_torque", 1 if state.dim == 2 else 3),
+            ("gravity", None),
+        ):
+            value = getattr(manager, name)
+            if width is not None:
+                same_dim = value.shape[-1:] == (width,)
+                # A buffer for one particle broadcasts in the force pass.
+                if not same_dim or value.shape[-2:-1] not in ((state.N,), (1,)):
+                    what = "number of particles" if same_dim else "dimension"
+                    raise ValueError(
+                        f"System and state do not match in the {what}: "
+                        f"`force_manager.{name}` has shape {value.shape}, and "
+                        f"the state has shape {state.pos_c.shape} "
+                        f"(N = {state.N}, dim = {state.dim}). Make the system "
+                        "for this state: System.create(state=state)."
+                    )
+            if not isinstance(value, jax.core.Tracer) and not bool(
+                jnp.all(jnp.isfinite(value))
+            ):
+                raise ValueError(f"System.force_manager.{name} must be finite.")
         if not bool(jnp.all(jnp.isfinite(self.dt))) or bool(jnp.any(self.dt <= 0)):
             raise ValueError("System.dt must be finite and positive.")
         if not bool(jnp.all(jnp.isfinite(self.time))):
