@@ -153,7 +153,7 @@ class BaseAsyncWriter:
         """
         with self._lifecycle_lock:
             if self._closed:
-                raise RuntimeError("Cannot submit to a closed writer")
+                raise RuntimeError("Cannot save to a closed writer")
             self._queue.put((func, args, kwargs))
 
     def close(self) -> None:
