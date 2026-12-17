@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from dataclasses import dataclass
 from functools import partial
@@ -46,7 +47,7 @@ class ReflectSphereDomain(Domain):
         dim: int,
         box_size: jax.Array | None = None,
         anchor: jax.Array | None = None,
-        restitution_coefficient: float = 1.0,
+        restitution_coefficient: float | jax.Array = 1.0,
         **kw: Any,
     ) -> Self:
         """Default factory method for the ReflectSphereDomain class.
@@ -61,7 +62,7 @@ class ReflectSphereDomain(Domain):
         anchor : jax.Array, optional
             The anchor (origin) of the domain. If not provided,
             defaults to an array of zeros with shape `(dim,)`.
-        restitution_coefficient : float
+        restitution_coefficient : float or jax.Array
             Restitution coefficient between 0 and 1 to modulate energy conservation with wall.
 
         Returns
@@ -73,10 +74,16 @@ class ReflectSphereDomain(Domain):
         ------
         ValueError
             If `box_size` or `anchor` have the wrong shape, or if
-            `restitution_coefficient` is outside `(0, 1]`.
+            `restitution_coefficient` is outside `(0, 1]`. A traced
+            `restitution_coefficient` is not checked.
 
         """
-        if not (0.0 < restitution_coefficient <= 1.0):
+        # A traced value has no check, so that jax.vmap and jax.jit can build
+        # a batch of domains. The check reads a NumPy value: inside jax.jit a
+        # comparison of a concrete JAX array is traced too.
+        if not isinstance(restitution_coefficient, jax.core.Tracer) and not (
+            0.0 < np.asarray(restitution_coefficient) <= 1.0
+        ):
             raise ValueError(
                 "restitution_coefficient must be in (0, 1], got "
                 f"{restitution_coefficient}."
