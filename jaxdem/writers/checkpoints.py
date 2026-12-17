@@ -655,17 +655,35 @@ class BaseCheckpointManager:
         self.directory = prepare_output_directory(self.directory, clean=clean)
 
     def _init_writer_manager(self) -> None:
-        """Coerce ``save_every``/``max_to_keep`` and build the checkpoint manager.
+        """Check the writer options, prepare the directory and build the manager.
 
-        Shared by :class:`CheckpointWriter` and :class:`CheckpointModelWriter`,
-        which both declare the ``save_every`` and ``max_to_keep`` dataclass
-        fields this method reads.
+        Shared by :class:`CheckpointWriter`, :class:`CheckpointModelWriter` and
+        :class:`CheckpointTrainerWriter`, which declare the ``save_every``,
+        ``max_to_keep`` and ``clean`` dataclass fields this method reads. The
+        check comes first, so a refused option leaves the directory as it is,
+        also with ``clean=True``.
+
+        Raises
+        ------
+        ValueError
+            If ``save_every`` or ``max_to_keep`` is below 1. Orbax keeps no
+            checkpoint at all for ``max_to_keep=0`` or less, with no message,
+            and divides by ``save_every``.
         """
-        save_every = int(getattr(self, "save_every"))
+        save_every_attr = getattr(self, "save_every")
+        save_every = int(save_every_attr)
         max_to_keep_attr = getattr(self, "max_to_keep")
         max_to_keep = int(max_to_keep_attr) if max_to_keep_attr is not None else None
+        if save_every < 1:
+            raise ValueError(f"save_every must be at least 1, got {save_every_attr}")
+        if max_to_keep is not None and max_to_keep < 1:
+            raise ValueError(
+                "max_to_keep must be at least 1, or None to keep each "
+                f"checkpoint, got {max_to_keep_attr}"
+            )
         setattr(self, "save_every", save_every)
         setattr(self, "max_to_keep", max_to_keep)
+        self._prepare_directory(clean=getattr(self, "clean"))
         options = ocp.CheckpointManagerOptions(
             save_decision_policy=save_decision_policy_lib.FixedIntervalPolicy(
                 save_every
@@ -774,12 +792,13 @@ class CheckpointWriter(BaseCheckpointManager):
     max_to_keep: int | None = None
     """
     Keep the last max_to_keep checkpoints. If None, keep all checkpoints.
+    At least 1: a value below 1 is a ``ValueError``.
     """
 
     save_every: int = 1
     """
     Checkpoint interval measured in the step supplied to :meth:`save`,
-    rather than in save calls.
+    rather than in save calls. At least 1: a value below 1 is a ``ValueError``.
     """
 
     clean: bool = False
@@ -790,7 +809,6 @@ class CheckpointWriter(BaseCheckpointManager):
     """
 
     def __post_init__(self) -> None:
-        self._prepare_directory(clean=self.clean)
         self._init_writer_manager()
 
     @partial(jax.named_call, name="CheckpointWriter.save")
@@ -871,12 +889,13 @@ class CheckpointModelWriter(BaseCheckpointManager):
     max_to_keep: int | None = None
     """
     Keep the last max_to_keep checkpoints. If None, keep all checkpoints.
+    At least 1: a value below 1 is a ``ValueError``.
     """
 
     save_every: int = 1
     """
     Checkpoint interval measured in the step supplied to :meth:`save`,
-    rather than in save calls.
+    rather than in save calls. At least 1: a value below 1 is a ``ValueError``.
     """
 
     clean: bool = False
@@ -887,7 +906,6 @@ class CheckpointModelWriter(BaseCheckpointManager):
     """
 
     def __post_init__(self) -> None:
-        self._prepare_directory(clean=self.clean)
         self._init_writer_manager()
 
     @partial(jax.named_call, name="CheckpointModelWriter.save")
@@ -1035,12 +1053,13 @@ class CheckpointTrainerWriter(BaseCheckpointManager):
     max_to_keep: int | None = None
     """
     Keep the last max_to_keep checkpoints. If None, keep all checkpoints.
+    At least 1: a value below 1 is a ``ValueError``.
     """
 
     save_every: int = 1
     """
     Checkpoint interval measured in the step supplied to :meth:`save`,
-    rather than in save calls.
+    rather than in save calls. At least 1: a value below 1 is a ``ValueError``.
     """
 
     clean: bool = False
@@ -1051,7 +1070,6 @@ class CheckpointTrainerWriter(BaseCheckpointManager):
     """
 
     def __post_init__(self) -> None:
-        self._prepare_directory(clean=self.clean)
         self._init_writer_manager()
 
     @partial(jax.named_call, name="CheckpointTrainerWriter.save")
