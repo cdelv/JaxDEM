@@ -379,7 +379,8 @@ class System:
             ``state_shape`` from it and forwards the state to colliders whose
             ``Create`` method requires one (e.g. ``"CellList"``,
             ``"NeighborList"``), so ``collider_kw={"state": state}`` is not
-            needed.
+            needed. With such a collider and ``state_shape`` alone, the method
+            raises ``TypeError``.
         dt : ArrayLike, optional
             The scalar global simulation time step, including a traced JAX scalar.
             The default minimizer takes a copy of ``dt`` as static configuration:
@@ -503,6 +504,7 @@ class System:
             `domain_kw`, `force_manager_kw` or `minimizer_kw` holds a keyword
             that the component does not accept.
         ValueError
+            If `state_shape` has fewer than two axes.
             If the `domain_kw` 'box_size' or 'anchor' shapes do not match the `dim`.
             If a pre-built component comes with a `*_kw` dict that is not empty
             (for example `domain` with `domain_kw`), or `bonded_force_model`
@@ -560,6 +562,11 @@ class System:
             state_shape = tuple(state.shape)
         if state_shape is None:
             raise TypeError("System.create requires either `state_shape` or `state`.")
+        if not hasattr(state_shape, "__len__") or len(state_shape) < 2:
+            raise ValueError(
+                "`state_shape` must be (..., N, dim), the shape of `state.pos`: "
+                f"the number of particles, then the dimension. Got {state_shape!r}."
+            )
 
         dim = state_shape[-1]
         # Disabled components use their registered empty-string no-op types.
@@ -706,12 +713,25 @@ class System:
             )
 
         if collider is None:
-            if (
-                state is not None
-                and "state" not in collider_kw
-                and Collider.accepts_kwarg(collider_type, "state")
+            if "state" not in collider_kw and Collider.accepts_kwarg(
+                collider_type, "state"
             ):
-                collider_kw["state"] = state
+                if state is not None:
+                    collider_kw["state"] = state
+                elif (
+                    inspect.signature(
+                        cast(Any, Collider.registered_class(collider_type)).Create
+                    )
+                    .parameters["state"]
+                    .default
+                    is inspect.Parameter.empty
+                ):
+                    raise TypeError(
+                        f"collider_type={collider_type!r} sizes its search from "
+                        "the particles, so it needs the state and not only its "
+                        "shape. Pass `state=state` to System.create (with or in "
+                        "place of `state_shape`)."
+                    )
             collider = Collider.create(collider_type, **collider_kw)
 
         history_shape = force_model.history_shape(state_shape[-1])
