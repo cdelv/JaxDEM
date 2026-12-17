@@ -1024,8 +1024,6 @@ class System:
             strides = jnp.asarray(strides)
             if strides.ndim != 1 or not jnp.issubdtype(strides.dtype, jnp.integer):
                 raise ValueError("`strides` must be a 1D integer array.")
-            if bool(jnp.any(strides < 0)):
-                raise ValueError("`strides` entries must be nonnegative.")
             n = None
         else:
             if n is None:
