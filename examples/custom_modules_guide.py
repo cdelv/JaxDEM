@@ -27,7 +27,7 @@ import jaxdem as jdem
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Every :py:class:`~jaxdem.forces.ForceModel` implements
 # :py:meth:`~jaxdem.forces.ForceModel.force` and
-# :py:meth:`~jaxdem.forces.ForceModel.energy`. Two extra patterns are useful
+# :py:meth:`~jaxdem.forces.ForceModel.energy`. Three extra patterns are useful
 # in real force laws:
 #
 # * **Finite-range search bounds:** Override
@@ -38,8 +38,6 @@ import jaxdem as jdem
 #   without recompiling; mark compile-time options static with
 #   ``jax.tree.static()``. Define a ``Create`` static/classmethod to validate
 #   or preprocess keyword arguments passed via ``force_model_kw``.
-
-
 # * **Vectorized neighbor indices:** Accelerated colliders may pass a 1-D array
 #   of neighbor indices ``j``, so always compute norms along ``axis=-1`` (or use
 #   :py:func:`~jaxdem.utils.linalg.norm`).
