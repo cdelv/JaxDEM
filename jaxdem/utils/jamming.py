@@ -27,6 +27,7 @@ from ..minimizers.routines import (
     MinimizeInfo,
 )
 from .contacts import compute_forces_and_virial, compute_fractional_overlap
+from .thermal import _host_value
 from .packing_utils import (
     _host_body_grouping,
     _scale_to_packing_fraction_grouped,
@@ -226,7 +227,10 @@ def _measure(
 def _check_criterion(criterion: str, band_factor: float) -> None:
     if criterion not in get_args(Criterion):
         raise ValueError(f"criterion must be one of {get_args(Criterion)}")
-    if not math.isfinite(band_factor) or band_factor <= 1.0:
+    # A traced value has no check (its host value is None), so that jax.jit
+    # and jax.vmap work over the option.
+    factor = _host_value(band_factor)
+    if factor is not None and (not math.isfinite(factor) or factor <= 1.0):
         raise ValueError("band_factor must be finite and greater than one")
 
 
@@ -601,6 +605,7 @@ def jam_bisection(
         ``packing_fraction_increment`` is not finite and positive. A traced
         ``packing_fraction_increment`` is not checked: with zero, a negative
         value or NaN the search then finds no upper bound and returns NaN.
+        A traced ``band_factor`` is not checked either.
 
     Notes
     -----
@@ -611,10 +616,8 @@ def jam_bisection(
     ``jax.vmap``.
     """
     _check_criterion(criterion, band_factor)
-    increment: Any = packing_fraction_increment
-    if not isinstance(increment, jax.core.Tracer) and (
-        not math.isfinite(increment) or increment <= 0.0
-    ):
+    increment = _host_value(packing_fraction_increment)
+    if increment is not None and (not math.isfinite(increment) or increment <= 0.0):
         raise ValueError("packing_fraction_increment must be finite and positive")
     options = _minimizer_kwargs(minimizer_kwargs)
     return _jam_bisection(
@@ -851,7 +854,9 @@ def jam_band(
     Raises
     ------
     ValueError
-        If an option is outside its documented range.
+        If an option is outside its documented range. A traced
+        ``band_factor``, ``packing_fraction_increment`` or
+        ``increment_growth_factor`` is not checked.
 
     Notes
     -----
@@ -864,12 +869,11 @@ def jam_band(
     ``result.converged=False``. The search supports ``jax.jit`` and ``jax.vmap``.
     """
     _check_criterion(criterion, band_factor)
-    if (
-        not math.isfinite(packing_fraction_increment)
-        or packing_fraction_increment <= 0.0
-    ):
+    increment = _host_value(packing_fraction_increment)
+    if increment is not None and (not math.isfinite(increment) or increment <= 0.0):
         raise ValueError("packing_fraction_increment must be finite and positive")
-    if not math.isfinite(increment_growth_factor) or increment_growth_factor < 1.0:
+    growth = _host_value(increment_growth_factor)
+    if growth is not None and (not math.isfinite(growth) or growth < 1.0):
         raise ValueError("increment_growth_factor must be finite and at least one")
     options = _minimizer_kwargs(minimizer_kwargs)
     return _jam_band(
