@@ -38,6 +38,19 @@ def _broadcast_system_axis(arr: jax.Array, size: int) -> jax.Array:
     return jnp.broadcast_to(arr, (size, arr.shape[1]))
 
 
+def _check_phi_and_box_aspect(phi: Any, box_aspect: Any) -> None:
+    """Refuse a packing fraction or a box aspect that is not finite and positive.
+
+    Only a concrete value is checked: a tracer passes.
+    """
+    for name, value in (("phi", phi), ("box_aspect", box_aspect)):
+        if value is None or isinstance(value, jax.core.Tracer):
+            continue
+        number = np.asarray(value, dtype=float)
+        if not bool(np.all(np.isfinite(number) & (number > 0.0))):
+            raise ValueError(f"{name} must be finite and positive, got {value}.")
+
+
 def random_sphere_configuration(
     particle_radii: Sequence[float] | Sequence[Sequence[float]],
     phi: float | Sequence[float],
@@ -131,10 +144,13 @@ def random_sphere_configuration(
 
     Raises
     ------
+    ValueError
+        If ``phi`` or an entry of ``box_aspect`` is not finite and positive.
     RuntimeError
         If any sphere system fails mechanical relaxation.
 
     """
+    _check_phi_and_box_aspect(phi, box_aspect)
     # handle seed assignment
     if seed is None:
         seed = int(np.random.randint(0, int(1e9)))
@@ -261,9 +277,12 @@ def minimize_sphere_configuration(
 
     Raises
     ------
+    ValueError
+        If ``phi`` or an entry of ``box_aspect`` is not finite and positive.
     RuntimeError
         If any sphere system fails mechanical relaxation.
     """
+    _check_phi_and_box_aspect(phi, box_aspect)
     collider_type = _normalize_key(collider_type)
     if collider_type not in [
         "naive",
