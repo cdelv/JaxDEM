@@ -162,6 +162,14 @@ def _write_any(g: h5py.Group, name: str, obj: Any) -> bool:
         sg.create_dataset("xyz", data=_to_numpy(obj.xyz))
         return True
 
+    # Typed PRNG keys do not convert to NumPy: store the key data and the
+    # name of the implementation.
+    if isinstance(obj, jax.Array) and jnp.issubdtype(obj.dtype, jax.dtypes.prng_key):
+        ds = g.create_dataset(name, data=_to_numpy(jax.random.key_data(obj)))
+        ds.attrs["__kind__"] = "prng_key"
+        ds.attrs["impl"] = str(jax.random.key_impl(obj))
+        return True
+
     # Arrays
     if _is_array(obj):
         ds = g.create_dataset(name, data=_to_numpy(obj))
@@ -279,6 +287,10 @@ def _read_any(
             if isinstance(x, (bytes, np.bytes_)):
                 return x.decode("utf-8")
             return jnp.asarray(x)
+        if kind == "prng_key":
+            return jax.random.wrap_key_data(
+                jnp.asarray(node[()]), impl=str(node.attrs["impl"])
+            )
         raise ValueError(f"Unknown dataset kind {kind!r}")
 
     # group
