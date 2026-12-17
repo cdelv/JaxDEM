@@ -223,7 +223,9 @@ def _check_group_id(state: State, group_id: jax.Array | None) -> None:
         return
     if labels.shape != (state.N,) or not jnp.issubdtype(labels.dtype, jnp.integer):
         raise ValueError("group_id must be an integer array of shape (N,).")
-    if bool(jnp.any((labels < 0) | (labels >= state.N))):
+    # NumPy reads the values: inside jax.jit a jax.numpy test is traced.
+    host = np.asarray(labels)
+    if np.any((host < 0) | (host >= state.N)):
         raise ValueError("group_id entries must lie in [0, N).")
 
 
