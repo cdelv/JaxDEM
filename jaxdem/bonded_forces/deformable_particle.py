@@ -272,18 +272,22 @@ class DeformableParticleModel(BondedForceModel):
             or (ec is not None and initial_body_contents is None)
             or (eb is not None and (initial_bendings is None or w_b is None))
         ):
-            assert (
-                vertices is not None and elements is not None
-            ), "Vertices and elements must be provided to compute initial measures, contents, or bending."
-            assert (
-                vertices.shape[-1] == 2 or vertices.shape[-1] == 3
-            ), f"vertices.shape[-1]={vertices.shape[-1]}, but should be 2 or 3."
-            assert (
-                elements.shape[-1] == 2 or elements.shape[-1] == 3
-            ), f"elements.shape[-1]={elements.shape[-1]}, but should be 2 or 3."
-            assert (
-                vertices.shape[-1] == elements.shape[-1]
-            ), f"vertices.shape[-1]={vertices.shape[-1]} does not match elements.shape[-1]={elements.shape[-1]}."
+            if vertices is None or elements is None:
+                raise ValueError(
+                    "Vertices and elements must be provided to compute initial measures, contents, or bending."
+                )
+            if vertices.shape[-1] not in (2, 3):
+                raise ValueError(
+                    f"vertices.shape[-1]={vertices.shape[-1]}, but should be 2 or 3."
+                )
+            if elements.shape[-1] not in (2, 3):
+                raise ValueError(
+                    f"elements.shape[-1]={elements.shape[-1]}, but should be 2 or 3."
+                )
+            if vertices.shape[-1] != elements.shape[-1]:
+                raise ValueError(
+                    f"vertices.shape[-1]={vertices.shape[-1]} does not match elements.shape[-1]={elements.shape[-1]}."
+                )
             compute_fn = (
                 compute_element_properties_3D
                 if vertices.shape[-1] == 3
@@ -292,19 +296,22 @@ class DeformableParticleModel(BondedForceModel):
             element_verts = vertices[elements]
             if ec is not None and initial_body_contents is None:
                 if elements_id is None:
-                    assert ec.shape == (
-                        1,
-                    ), f"Content elasticity coefficient (ec) has shape {ec.shape}, but should have shape (..., 1) if elements_id is not provided."
+                    if ec.shape != (1,):
+                        raise ValueError(
+                            f"Content elasticity coefficient (ec) has shape {ec.shape}, but should have shape (..., 1) if elements_id is not provided."
+                        )
                     elements_id = jnp.zeros(elements.shape[0], dtype=int)
                 elements_id_arr = cast(jax.Array, elements_id)
-                assert (
-                    elements_id_arr.shape == elements.shape[:-1]
-                ), f"elements_id.shape={elements_id_arr.shape} does not match elements.shape[:-1]={elements.shape[:-1]}. elements.shape={elements.shape}."
-                assert jnp.max(elements_id_arr) + 1 == ec.shape[-1], (
-                    "Number of unique body IDs in elements_id does not match "
-                    "number of content elasticity coefficients (ec). "
-                    f"ec.shape={ec.shape}."
-                )
+                if elements_id_arr.shape != elements.shape[:-1]:
+                    raise ValueError(
+                        f"elements_id.shape={elements_id_arr.shape} does not match elements.shape[:-1]={elements.shape[:-1]}. elements.shape={elements.shape}."
+                    )
+                if jnp.max(elements_id_arr) + 1 != ec.shape[-1]:
+                    raise ValueError(
+                        "Number of unique body IDs in elements_id does not match "
+                        "number of content elasticity coefficients (ec). "
+                        f"ec.shape={ec.shape}."
+                    )
                 element_verts = _centered_elements(
                     vertices, elements, elements_id_arr, ec.shape[-1]
                 )
@@ -326,53 +333,65 @@ class DeformableParticleModel(BondedForceModel):
 
         # Contents
         if ec is not None and initial_body_contents is not None:
-            assert (
-                elements is not None
-            ), "Content elasticity coefficient (ec) provided but elements is None."
-            assert (
-                elements_id is not None
-            ), "Content elasticity coefficient (ec) provided but elements_id is None."
-            assert (
-                elements.shape[-1] == 2 or elements.shape[-1] == 3
-            ), f"elements.shape={elements.shape}, but should have shape=(..., M, 2 or 3)."
-            assert (
-                jnp.max(elements_id) + 1 == ec.shape[-1]
-            ), f"Number of unique body IDs in elements_id does not match number of content elasticity coefficients (ec). ec.shape={ec.shape}."
-            assert (
-                initial_body_contents.shape[-1] == ec.shape[-1]
-            ), f"initial_body_contents.shape[-1]={initial_body_contents.shape[-1]} does not match ec.shape[-1]={ec.shape[-1]}."
+            if elements is None:
+                raise ValueError(
+                    "Content elasticity coefficient (ec) provided but elements is None."
+                )
+            if elements_id is None:
+                raise ValueError(
+                    "Content elasticity coefficient (ec) provided but elements_id is None."
+                )
+            if elements.shape[-1] not in (2, 3):
+                raise ValueError(
+                    f"elements.shape={elements.shape}, but should have shape=(..., M, 2 or 3)."
+                )
+            if jnp.max(elements_id) + 1 != ec.shape[-1]:
+                raise ValueError(
+                    f"Number of unique body IDs in elements_id does not match number of content elasticity coefficients (ec). ec.shape={ec.shape}."
+                )
+            if initial_body_contents.shape[-1] != ec.shape[-1]:
+                raise ValueError(
+                    f"initial_body_contents.shape[-1]={initial_body_contents.shape[-1]} does not match ec.shape[-1]={ec.shape[-1]}."
+                )
 
         # Measure
         if em is not None:
-            assert (
-                elements is not None
-            ), "Measure elasticity coefficient (em) provided but elements is None."
-            assert (
-                elements.shape[-1] == 2 or elements.shape[-1] == 3
-            ), f"elements.shape={elements.shape}, but should have shape=(..., M, 2 or 3)."
+            if elements is None:
+                raise ValueError(
+                    "Measure elasticity coefficient (em) provided but elements is None."
+                )
+            if elements.shape[-1] not in (2, 3):
+                raise ValueError(
+                    f"elements.shape={elements.shape}, but should have shape=(..., M, 2 or 3)."
+                )
             if em.ndim == 0 or em.shape == (1,):
                 em = jnp.full(elements.shape[:-1], em, dtype=float)
-            assert (
-                em.shape == elements.shape[:-1]
-            ), f"em.shape={em.shape} does not match expected element.shape[:-1]={elements.shape[:-1]}. elements.shape={elements.shape}."
+            if em.shape != elements.shape[:-1]:
+                raise ValueError(
+                    f"em.shape={em.shape} does not match expected element.shape[:-1]={elements.shape[:-1]}. elements.shape={elements.shape}."
+                )
 
         # Bending
         if eb is not None:
-            assert (
-                element_adjacency is not None
-            ), "Bending elasticity coefficient (eb) provided but element_adjacency is None."
-            assert (
-                elements is not None
-            ), "Bending elasticity coefficient (eb) provided but elements is None."
-            assert (
-                element_adjacency.shape[-1] == 2
-            ), f"element_adjacency.shape={element_adjacency.shape}, but should have shape=(..., A, 2)."
+            if element_adjacency is None:
+                raise ValueError(
+                    "Bending elasticity coefficient (eb) provided but element_adjacency is None."
+                )
+            if elements is None:
+                raise ValueError(
+                    "Bending elasticity coefficient (eb) provided but elements is None."
+                )
+            if element_adjacency.shape[-1] != 2:
+                raise ValueError(
+                    f"element_adjacency.shape={element_adjacency.shape}, but should have shape=(..., A, 2)."
+                )
             if eb.ndim == 0 or jnp.asarray(eb).shape == (1,):
                 eb = jnp.full(element_adjacency.shape[:-1], eb, dtype=float)
             if elements.shape[-1] == 3 and element_adjacency_edges is None:
-                assert (
-                    vertices is not None
-                ), "Bending elasticity coefficient (eb) provided but vertices is None."
+                if vertices is None:
+                    raise ValueError(
+                        "Bending elasticity coefficient (eb) provided but vertices is None."
+                    )
                 f1 = elements[element_adjacency[:, 0]]
                 matches = (
                     f1[:, :, None] == elements[element_adjacency[:, 1]][:, None, :]
@@ -393,9 +412,10 @@ class DeformableParticleModel(BondedForceModel):
                 # sign convention used at runtime in
                 # compute_potential_energy_w_aux, so that concave (valley)
                 # hinges are stress-free in the reference configuration.
-                assert (
-                    vertices is not None
-                ), "Bending elasticity coefficient (eb) provided but vertices is None."
+                if vertices is None:
+                    raise ValueError(
+                        "Bending elasticity coefficient (eb) provided but vertices is None."
+                    )
                 if elements.shape[-1] == 3:
                     assert (
                         element_adjacency_edges is not None
@@ -412,9 +432,10 @@ class DeformableParticleModel(BondedForceModel):
 
             # Precompute reference bending normalization w_b if not provided
             if w_b is None:
-                assert (
-                    vertices is not None
-                ), "Bending elasticity coefficient (eb) provided but vertices is None."
+                if vertices is None:
+                    raise ValueError(
+                        "Bending elasticity coefficient (eb) provided but vertices is None."
+                    )
                 if elements.shape[-1] == 3:
                     assert (
                         element_adjacency_edges is not None
@@ -441,54 +462,65 @@ class DeformableParticleModel(BondedForceModel):
                     dual_length0 = 0.5 * (left_len0 + right_len0)
                     w_b = 1.0 / jnp.where(dual_length0 == 0, 1.0, dual_length0)
 
-            assert (
-                initial_bendings.shape == element_adjacency.shape[:-1]
-            ), f"initial_bendings.shape={initial_bendings.shape}, but should have element_adjacency.shape[:-1]={element_adjacency.shape[:-1]}. element_adjacency.shape={element_adjacency.shape}."
-            assert (
-                jnp.asarray(eb).shape == element_adjacency.shape[:-1]
-            ), f"eb.shape={jnp.shape(eb)} does not match expected element_adjacency.shape[:-1]={element_adjacency.shape[:-1]}. element_adjacency.shape={element_adjacency.shape}."
-            assert (
-                jnp.asarray(w_b).shape == element_adjacency.shape[:-1]
-            ), f"w_b.shape={jnp.shape(w_b)} does not match expected element_adjacency.shape[:-1]={element_adjacency.shape[:-1]}."
+            if initial_bendings.shape != element_adjacency.shape[:-1]:
+                raise ValueError(
+                    f"initial_bendings.shape={initial_bendings.shape}, but should have element_adjacency.shape[:-1]={element_adjacency.shape[:-1]}. element_adjacency.shape={element_adjacency.shape}."
+                )
+            if jnp.asarray(eb).shape != element_adjacency.shape[:-1]:
+                raise ValueError(
+                    f"eb.shape={jnp.shape(eb)} does not match expected element_adjacency.shape[:-1]={element_adjacency.shape[:-1]}. element_adjacency.shape={element_adjacency.shape}."
+                )
+            if jnp.asarray(w_b).shape != element_adjacency.shape[:-1]:
+                raise ValueError(
+                    f"w_b.shape={jnp.shape(w_b)} does not match expected element_adjacency.shape[:-1]={element_adjacency.shape[:-1]}."
+                )
 
         # Surface tension
         if gamma is not None:
-            assert (
-                elements is not None
-            ), "Surface tension coefficient (gamma) provided but elements is None."
-            assert (
-                elements.shape[-1] == 2 or elements.shape[-1] == 3
-            ), f"elements.shape={elements.shape}, but should have shape=(..., M, 2 or 3)."
+            if elements is None:
+                raise ValueError(
+                    "Surface tension coefficient (gamma) provided but elements is None."
+                )
+            if elements.shape[-1] not in (2, 3):
+                raise ValueError(
+                    f"elements.shape={elements.shape}, but should have shape=(..., M, 2 or 3)."
+                )
             if gamma.ndim == 0 or gamma.shape == (1,):
                 gamma = jnp.full(elements.shape[:-1], gamma, dtype=float)
-            assert (
-                gamma.shape == elements.shape[:-1]
-            ), f"gamma.shape={gamma.shape} does not match expected element.shape[:-1]={elements.shape[:-1]}. elements.shape={elements.shape}."
+            if gamma.shape != elements.shape[:-1]:
+                raise ValueError(
+                    f"gamma.shape={gamma.shape} does not match expected element.shape[:-1]={elements.shape[:-1]}. elements.shape={elements.shape}."
+                )
 
         # Edges
         if el is not None:
-            assert (
-                edges is not None
-            ), "Edge elasticity coefficient (el) provided but edges is None."
-            assert (
-                edges.shape[-1] == 2
-            ), f"edges.shape={edges.shape}, but should have shape=(..., E, 2)."
+            if edges is None:
+                raise ValueError(
+                    "Edge elasticity coefficient (el) provided but edges is None."
+                )
+            if edges.shape[-1] != 2:
+                raise ValueError(
+                    f"edges.shape={edges.shape}, but should have shape=(..., E, 2)."
+                )
             if el.ndim == 0 or jnp.asarray(el).shape == (1,):
                 el = jnp.full(edges.shape[:-1], el, dtype=float)
             if initial_edge_lengths is None:
-                assert (
-                    vertices is not None
-                ), "Vertices must be provided to compute initial edge lengths."
+                if vertices is None:
+                    raise ValueError(
+                        "Vertices must be provided to compute initial edge lengths."
+                    )
                 v1 = vertices[edges[:, 0]]
                 v2 = vertices[edges[:, 1]]
                 v12 = v2 - v1
                 initial_edge_lengths = norm(v12)
-            assert (
-                jnp.asarray(initial_edge_lengths).shape == edges.shape[:-1]
-            ), f"initial_edge_lengths.shape={jnp.shape(initial_edge_lengths)}, but should have edges.shape[:-1]={edges.shape[:-1]}. edges.shape={edges.shape}."
-            assert (
-                jnp.asarray(el).shape == edges.shape[:-1]
-            ), f"el.shape={jnp.shape(el)} does not match expected edges.shape[:-1]={edges.shape[:-1]}. edges.shape={edges.shape}."
+            if jnp.asarray(initial_edge_lengths).shape != edges.shape[:-1]:
+                raise ValueError(
+                    f"initial_edge_lengths.shape={jnp.shape(initial_edge_lengths)}, but should have edges.shape[:-1]={edges.shape[:-1]}. edges.shape={edges.shape}."
+                )
+            if jnp.asarray(el).shape != edges.shape[:-1]:
+                raise ValueError(
+                    f"el.shape={jnp.shape(el)} does not match expected edges.shape[:-1]={edges.shape[:-1]}. edges.shape={edges.shape}."
+                )
 
         # Validate positivity of reference measures used as energy normalizations.
         # Negative reference contents typically indicate clockwise (CW) vertex

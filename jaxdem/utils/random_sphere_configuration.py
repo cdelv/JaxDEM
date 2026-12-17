@@ -22,7 +22,8 @@ from ..minimizers import TerminationReason, fire
 
 def _broadcast(arr: Any, is_scalar: bool) -> jax.Array:
     arr = jnp.asarray(arr)
-    assert not (arr.ndim == 0 and not is_scalar), "This is not a scalar array!"
+    if arr.ndim == 0 and not is_scalar:
+        raise ValueError("This is not a scalar array!")
     if arr.ndim == 0:
         return arr.reshape(1, 1)
     if arr.ndim == 1:
@@ -95,7 +96,7 @@ def random_sphere_configuration(
         The function broadcasts/pads this to shape ``(S, dim)``.
 
         (Even though the type annotation allows a sequence-of-sequences, the current
-        implementation asserts ``len(box_aspect) == dim`` before broadcasting, so
+        implementation requires ``len(box_aspect) == dim`` before broadcasting, so
         per-system ``(S, dim)`` input is not accepted here.)
     force_tol
         Absolute tolerance on the maximum free-sphere force norm.
@@ -139,16 +140,20 @@ def random_sphere_configuration(
         seed = int(np.random.randint(0, int(1e9)))
 
     collider_type = _normalize_key(collider_type)
-    assert collider_type in [
+    if collider_type not in [
         "naive",
         "celllist",
-    ], f"Collider type {collider_type} not understood.  Must be one of [naive, celllist]"
+    ]:
+        raise ValueError(
+            f"Collider type {collider_type} not understood.  Must be one of [naive, celllist]"
+        )
     box_aspect_input = (
         jnp.ones(dim) if box_aspect is None else jnp.asarray(box_aspect, dtype=float)
     )
-    assert dim == len(
-        box_aspect_input
-    ), f"Box aspect ({len(box_aspect_input)}) and spatial dimension ({dim}) do not match."
+    if dim != len(box_aspect_input):
+        raise ValueError(
+            f"Box aspect ({len(box_aspect_input)}) and spatial dimension ({dim}) do not match."
+        )
 
     # Broadcast inputs so we can precompute per-system box sizes here, draw
     # random positions uniformly inside each box, and then delegate the
@@ -260,16 +265,20 @@ def minimize_sphere_configuration(
         If any sphere system fails mechanical relaxation.
     """
     collider_type = _normalize_key(collider_type)
-    assert collider_type in [
+    if collider_type not in [
         "naive",
         "celllist",
-    ], f"Collider type {collider_type} not understood.  Must be one of [naive, celllist]"
+    ]:
+        raise ValueError(
+            f"Collider type {collider_type} not understood.  Must be one of [naive, celllist]"
+        )
     box_aspect_input = (
         jnp.ones(dim) if box_aspect is None else jnp.asarray(box_aspect, dtype=float)
     )
-    assert dim == len(
-        box_aspect_input
-    ), f"Box aspect ({len(box_aspect_input)}) and spatial dimension ({dim}) do not match."
+    if dim != len(box_aspect_input):
+        raise ValueError(
+            f"Box aspect ({len(box_aspect_input)}) and spatial dimension ({dim}) do not match."
+        )
 
     particle_radii_arr = _broadcast(particle_radii, is_scalar=False)
     phi_arr = _broadcast(phi, is_scalar=True)
@@ -300,9 +309,10 @@ def minimize_sphere_configuration(
     box_aspect_arr = _broadcast_system_axis(box_aspect_arr, N_systems)
     if pos_arr.shape[0] == 1 and N_systems > 1:
         pos_arr = jnp.broadcast_to(pos_arr, (N_systems, *pos_arr.shape[1:]))
-    assert (
-        pos_arr.shape[0] == N_systems
-    ), f"pos leading axis {pos_arr.shape[0]} does not match N_systems={N_systems}."
+    if pos_arr.shape[0] != N_systems:
+        raise ValueError(
+            f"pos leading axis {pos_arr.shape[0]} does not match N_systems={N_systems}."
+        )
 
     e_int = 1.0
     mass = 1.0

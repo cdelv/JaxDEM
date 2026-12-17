@@ -90,7 +90,8 @@ def grid_state(
 
     if radius_range is not None:
         radius_range = jnp.asarray(radius_range, dtype=float)
-        assert radius_range.size == 2, "radius_range should be size == 2"
+        if radius_range.size != 2:
+            raise ValueError("radius_range should be size == 2")
         key, key_rad = jax.random.split(key)
         rad = jax.random.uniform(
             key_rad, (N,), minval=radius_range[0], maxval=radius_range[1], dtype=float
@@ -100,7 +101,8 @@ def grid_state(
 
     if mass_range is not None:
         mass_range = jnp.asarray(mass_range, dtype=float)
-        assert mass_range.size == 2, "mass_range should be size == 2"
+        if mass_range.size != 2:
+            raise ValueError("mass_range should be size == 2")
         key, key_mass = jax.random.split(key)
         mass_arr = jax.random.uniform(
             key_mass, (N,), minval=mass_range[0], maxval=mass_range[1], dtype=float
@@ -112,7 +114,8 @@ def grid_state(
         vel_range = jnp.array([-1.0, 1.0], dtype=float)
     else:
         vel_range = jnp.asarray(vel_range, dtype=float)
-        assert vel_range.size == 2, "vel_range should be size == 2"
+        if vel_range.size != 2:
+            raise ValueError("vel_range should be size == 2")
     key, key_vel = jax.random.split(key)
     vel = jax.random.uniform(
         key_vel, shape=coords.shape, minval=vel_range[0], maxval=vel_range[1]
