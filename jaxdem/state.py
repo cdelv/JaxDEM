@@ -569,6 +569,10 @@ class State:
                 f"{self.facet_vertices_extra.shape}, expected {want}"
             )
 
+    def _shape_report(self) -> str:
+        """Name each field whose shape does not fit, for an error message."""
+        return "; ".join(self._shape_errors()) + "."
+
     def validate(
         self,
         *,
@@ -585,7 +589,9 @@ class State:
         placeholder clump volume and inertia before validating the final state.
         """
         if not self.is_valid:
-            raise ValueError("State array shapes are inconsistent.")
+            raise ValueError(
+                "State array shapes are inconsistent. " + self._shape_report()
+            )
         finite_fields = (
             "pos_c",
             "pos_p",
@@ -1417,9 +1423,7 @@ class State:
         )
 
         if not state.is_valid:
-            raise ValueError(
-                "State is not valid: " + "; ".join(state._shape_errors()) + "."
-            )
+            raise ValueError("State is not valid: " + state._shape_report())
 
         return state
 
@@ -1470,7 +1474,7 @@ class State:
 
         for s in all_states:
             if not s.is_valid:
-                raise ValueError("Invalid state detected")
+                raise ValueError("Invalid state detected: " + s._shape_report())
 
         non_empty = [s for s in all_states if s.N > 0]
 
@@ -1561,7 +1565,9 @@ class State:
         current_state = jax.tree.map(cat, shifted[0], *shifted[1:])
 
         if not current_state.is_valid:
-            raise ValueError("Merged state is not valid")
+            raise ValueError(
+                "Merged state is not valid: " + current_state._shape_report()
+            )
 
         return current_state
 
@@ -1763,12 +1769,12 @@ class State:
 
         ref = states[0]
         if not ref.is_valid:
-            raise ValueError("first state is invalid")
+            raise ValueError("first state is invalid: " + ref._shape_report())
 
         # ---------- consistency checks ---------------------------------
         for s in states[1:]:
             if not s.is_valid:
-                raise ValueError("one state is invalid")
+                raise ValueError("one state is invalid: " + s._shape_report())
             if s.dim != ref.dim:
                 raise ValueError("dimension mismatch")
             if s.batch_size != ref.batch_size:
@@ -1802,7 +1808,9 @@ class State:
         stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *states)
 
         if not stacked.is_valid:
-            raise ValueError("stacked State is not valid")
+            raise ValueError(
+                "stacked State is not valid: " + stacked._shape_report()
+            )
 
         return stacked
 
@@ -2736,8 +2744,16 @@ class State:
 
         if state.pos_c.ndim != 2:
             raise ValueError("State.add_contact_facets requires an unbatched state.")
-        if not state.is_valid or state.dim not in (2, 3):
-            raise ValueError("Contact facets require a valid 2D or 3D state.")
+        if not state.is_valid:
+            raise ValueError(
+                "Contact facets require a valid 2D or 3D state. "
+                + state._shape_report()
+            )
+        if state.dim not in (2, 3):
+            raise ValueError(
+                "Contact facets require a valid 2D or 3D state. "
+                f"`pos_c` has shape {state.pos_c.shape}."
+            )
         faces = np.asarray(elements)
         if faces.size == 0 and faces.shape == (0,):
             faces = np.empty((0, state.dim), dtype=int)
