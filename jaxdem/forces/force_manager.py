@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -26,6 +27,49 @@ EnergyFunction = Callable[[jax.Array, "State", "System"], jax.Array]
 @jax.jit
 def default_energy_func(pos: jax.Array, state: State, system: System) -> jax.Array:
     return jnp.array(0.0, dtype=float)
+
+
+def _check_broadcast(name: str, value: jax.Array, target: tuple[int, ...]) -> None:
+    """Raise unless ``value`` broadcasts to ``target``, the shape of the buffer.
+
+    A value that broadcasts to a larger shape would change the shape of the
+    buffer with no message. Shapes are static, so the check also runs under
+    ``jax.jit`` and ``jax.vmap``.
+    """
+    try:
+        fits = jnp.broadcast_shapes(value.shape, target) == target
+    except ValueError:
+        fits = False
+    if fits:
+        return
+    hint = (
+        " In 2D a torque has one component: pass shape (N, 1), "
+        "for example torque[:, None]."
+        if name == "torque" and target[-1] == 1 and value.ndim == 1
+        else ""
+    )
+    raise ValueError(
+        f"{name} has shape {value.shape}, which does not broadcast to the "
+        f"shape {target} of the {name} buffer.{hint}"
+    )
+
+
+def _particle_index(idx: Any, buffer: jax.Array) -> jax.Array:
+    """Return ``idx`` as an integer array, after a check of its range.
+
+    ``.at[...].add`` drops an index outside the array with no message. A
+    traced ``idx`` is not checked.
+    """
+    idx = jnp.asarray(idx, dtype=int)
+    n = buffer.shape[-2]
+    if not isinstance(idx, jax.core.Tracer):
+        concrete = np.asarray(idx)
+        if concrete.size and (concrete.min() < -n or concrete.max() >= n):
+            raise ValueError(
+                f"idx holds an index outside [-{n}, {n}) for a state of "
+                f"{n} particles: min {concrete.min()}, max {concrete.max()}."
+            )
+    return idx
 
 
 @jax.tree_util.register_dataclass
@@ -230,8 +274,20 @@ class ForceManager:
             If False (default), apply the force at the particle position
             (induces torque).
 
+        Raises
+        ------
+        ValueError
+            If ``force`` does not broadcast to the shape of the force buffer,
+            ``(..., N, dim)``. The sum would change the shape of the buffer.
+
         """
         force = jnp.asarray(force, dtype=float)
+        buffer = (
+            system.force_manager.external_force_com
+            if is_com
+            else system.force_manager.external_force
+        )
+        _check_broadcast("force", force, buffer.shape)
         # COM writes are replicated on every clump member: store the
         # per-member share so ``apply`` can segment-sum without dividing.
         if is_com:
@@ -276,8 +332,16 @@ class ForceManager:
             If False (default), apply the force at the particle position
             (induces torque).
 
+        Raises
+        ------
+        ValueError
+            If ``idx`` holds an index outside ``[-N, N)``. A negative index
+            counts from the end. A traced ``idx`` is not checked: an index
+            outside the state is dropped.
+
         """
-        idx = jnp.asarray(idx, dtype=int)
+        buffer = system.force_manager.external_force
+        idx = _particle_index(idx, buffer)
         force = jnp.asarray(force, dtype=float)
         force = (
             jnp.zeros_like(system.force_manager.external_force)
@@ -312,10 +376,19 @@ class ForceManager:
             External torque to add to every particle (in the state's
             current particle order). The torque goes to every clump member,
             so each clump receives ``torque`` in total, not ``torque`` per
-            member.
+            member. Shape ``(N, 1)`` in 2D and ``(N, 3)`` in 3D, or a shape
+            that broadcasts to it.
+
+        Raises
+        ------
+        ValueError
+            If ``torque`` does not broadcast to the shape of the torque
+            buffer. The sum would change the shape of the buffer: in 2D a
+            torque of shape ``(N,)`` would give ``(N, N)``.
 
         """
         torque = jnp.asarray(torque, dtype=float)
+        _check_broadcast("torque", torque, system.force_manager.external_torque.shape)
         # Replicated on every clump member: store the per-member share so
         # ``apply`` can segment-sum without dividing.
         if not state.only_spheres:
@@ -350,8 +423,16 @@ class ForceManager:
         idx : jax.Array
             Array indices of the particles the external torque acts on.
 
+        Raises
+        ------
+        ValueError
+            If ``idx`` holds an index outside ``[-N, N)``. A negative index
+            counts from the end. A traced ``idx`` is not checked: an index
+            outside the state is dropped.
+
         """
-        idx = jnp.asarray(idx, dtype=int)
+        buffer = system.force_manager.external_torque
+        idx = _particle_index(idx, buffer)
         torque = jnp.asarray(torque, dtype=float)
         torque = (
             jnp.zeros_like(system.force_manager.external_torque)
