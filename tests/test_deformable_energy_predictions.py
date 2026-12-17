@@ -151,6 +151,82 @@ def test_content_energy_and_forces_are_independent_of_each_body_origin(dim):
                 np.testing.assert_allclose(force, expected_force, rtol=4e-6, atol=1e-6)
 
 
+_TRIANGLE = {
+    "vertices": jnp.array([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]),
+    "elements": jnp.array([[0, 1], [1, 2], [2, 0]]),
+}
+_RING = jnp.array([[0, 1], [1, 2], [2, 0]])
+_MODELS = {
+    "edges": ("DeformableParticleModel", {"edges": _RING, "el": 10.0}),
+    "measure": ("DeformableParticleModel", {"em": 2.0}),
+    "content": ("DeformableParticleModel", {"ec": 3.0}),
+    "bending": ("DeformableParticleModel", {"element_adjacency": _RING, "eb": 1.5}),
+    "tension": ("DeformableParticleModel", {"gamma": 0.5}),
+    "all": (
+        "DeformableParticleModel",
+        {
+            "edges": _RING,
+            "element_adjacency": _RING,
+            "em": 2.0,
+            "ec": 3.0,
+            "eb": 1.5,
+            "el": 10.0,
+            "gamma": 0.5,
+        },
+    ),
+    "plastic": (
+        "PlasticDeformableParticleModel",
+        {"edges": _RING, "el": 10.0, "tau_s": jnp.array(1.0)},
+    ),
+    "plastic perimeter": (
+        "PlasticPerimeterDeformableParticleModel",
+        {"edges": _RING, "el": 10.0, "tau_s": 0.5},
+    ),
+    "plastic bending": (
+        "PlasticBendingDeformableParticleModel",
+        {"element_adjacency": _RING, "eb": 1.5, "tau_s": 0.5},
+    ),
+}
+
+
+def _same_model(built, expected):
+    """Equal models: integers exactly, floats to the rounding of the sums."""
+    assert type(built) is type(expected)
+    assert built.vertex_count == expected.vertex_count
+    pairs = zip(jax.tree.leaves(built), jax.tree.leaves(expected), strict=True)
+    for leaf, wanted in pairs:
+        assert leaf.dtype == wanted.dtype
+        assert leaf.shape == wanted.shape
+        inexact = jnp.issubdtype(leaf.dtype, jnp.floating)
+        rtol = 8 * float(jnp.finfo(leaf.dtype).eps) if inexact else 0
+        np.testing.assert_allclose(leaf, wanted, rtol=rtol, atol=0)
+
+
+@pytest.mark.parametrize("name", list(_MODELS))
+def test_deformable_model_is_built_inside_jit_and_under_vmap(name):
+    """`DeformableParticleModel.Create` stopped inside `jax.jit`, and under
+    `jax.vmap` over the vertices, with a TracerBoolConversionError: the checks
+    of the references and of the topology used `jax.numpy`, and such a test is
+    traced there.
+
+    The compiled model is the model of the host. Each member of a batch over
+    the vertices is the model of its own vertices.
+    """
+    kind, options = _MODELS[name]
+    create = jd.BondedForceModel.create
+    host = create(kind, **_TRIANGLE, **options)
+    _same_model(jax.jit(lambda: create(kind, **_TRIANGLE, **options))(), host)
+
+    def build(vertices):
+        return create(kind, vertices=vertices, elements=_RING, **options)
+
+    shapes = jnp.stack([_TRIANGLE["vertices"], 2.0 * _TRIANGLE["vertices"]])
+    for batch in (jax.vmap(build)(shapes), jax.jit(jax.vmap(build))(shapes)):
+        for i in range(2):
+            member = jax.tree.map(lambda leaf, i=i: leaf[i], batch)
+            _same_model(member, build(shapes[i]))
+
+
 @pytest.mark.parametrize("dim", [2, 3])
 def test_bending_wraps_signed_angles_and_has_the_correct_restoring_moment(dim):
     def points(theta):

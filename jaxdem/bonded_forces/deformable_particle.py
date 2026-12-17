@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import ArrayLike
 
 from dataclasses import dataclass
@@ -306,7 +307,10 @@ class DeformableParticleModel(BondedForceModel):
                     raise ValueError(
                         f"elements_id.shape={elements_id_arr.shape} does not match elements.shape[:-1]={elements.shape[:-1]}. elements.shape={elements.shape}."
                     )
-                if jnp.max(elements_id_arr) + 1 != ec.shape[-1]:
+                if (
+                    not isinstance(elements_id_arr, jax.core.Tracer)
+                    and np.max(np.asarray(elements_id_arr)) + 1 != ec.shape[-1]
+                ):
                     raise ValueError(
                         "Number of unique body IDs in elements_id does not match "
                         "number of content elasticity coefficients (ec). "
@@ -345,7 +349,10 @@ class DeformableParticleModel(BondedForceModel):
                 raise ValueError(
                     f"elements.shape={elements.shape}, but should have shape=(..., M, 2 or 3)."
                 )
-            if jnp.max(elements_id) + 1 != ec.shape[-1]:
+            if (
+                not isinstance(elements_id, jax.core.Tracer)
+                and np.max(np.asarray(elements_id)) + 1 != ec.shape[-1]
+            ):
                 raise ValueError(
                     f"Number of unique body IDs in elements_id does not match number of content elasticity coefficients (ec). ec.shape={ec.shape}."
                 )
@@ -544,7 +551,11 @@ class DeformableParticleModel(BondedForceModel):
                 vertices.shape[0]
                 if vertices is not None
                 else max(
-                    (int(jnp.max(a)) + 1 for a in topology if a is not None and a.size),
+                    (
+                        int(np.max(np.asarray(a))) + 1
+                        for a in topology
+                        if a is not None and a.size
+                    ),
                     default=0,
                 )
             )
@@ -556,12 +567,13 @@ class DeformableParticleModel(BondedForceModel):
             raise ValueError("vertex_count must be a nonnegative integer.")
         if vertices is not None and vertex_count != vertices.shape[0]:
             raise ValueError("vertex_count must match the supplied vertices.")
+        # NumPy reads the values: inside jax.jit a jax.numpy test is traced.
+        # A traced topology has no value check.
         for indices in topology:
-            if (
-                indices is not None
-                and indices.size
-                and not bool(jnp.all((indices >= 0) & (indices < vertex_count)))
-            ):
+            if indices is None or isinstance(indices, jax.core.Tracer):
+                continue
+            host = np.asarray(indices)
+            if host.size and not np.all((host >= 0) & (host < vertex_count)):
                 raise ValueError("Topology indices must lie within vertex_count.")
 
         # Keep only data required by active terms, even if the user provided extra fields.
@@ -999,7 +1011,7 @@ class DeformableParticleModel(BondedForceModel):
 def _broadcast_tau_s(value: ArrayLike, shape: tuple[int, ...]) -> jax.Array:
     """Broadcast relaxation times; concrete values must be positive or +inf."""
     tau = jnp.broadcast_to(jnp.asarray(value, dtype=float), shape)
-    if not isinstance(tau, jax.core.Tracer) and not bool(jnp.all(tau > 0)):
+    if not isinstance(tau, jax.core.Tracer) and not np.all(np.asarray(tau) > 0):
         raise ValueError("tau_s must contain only positive values or +inf.")
     return tau
 
@@ -1124,13 +1136,19 @@ def current_bending_angles(
 
 
 def _require_positive_reference(name: str, arr: ArrayLike | None) -> None:
-    """Raise ValueError when a reference measure is not strictly positive."""
+    """Raise ValueError when a reference measure is not strictly positive.
+
+    A traced reference has no value and no check.
+    """
     if arr is None:
         return
     arr = jnp.asarray(arr)
-    if not bool(jnp.all(arr > 0)):
+    if isinstance(arr, jax.core.Tracer):
+        return
+    host = np.asarray(arr)
+    if not np.all(host > 0):
         raise ValueError(
-            f"{name} must be strictly positive, got min={float(jnp.min(arr))}. "
+            f"{name} must be strictly positive, got min={float(np.min(host))}. "
             "Negative reference measures/contents usually indicate clockwise "
             "(CW) vertex winding; reorder element vertices counter-clockwise "
             "(CCW) so normals point outward."

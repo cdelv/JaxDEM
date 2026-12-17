@@ -149,7 +149,13 @@ class PlasticPerimeterDeformableParticleModel(DeformableParticleModel):
                     f"edges_id.shape={edges_id_arr.shape} does not match edges.shape[:-1]={base.edges.shape[:-1]}. edges.shape={base.edges.shape}."
                 )
 
-            num_bodies = int(jnp.max(edges_id_arr)) + 1 if edges_id_arr.size else 0
+            if not edges_id_arr.size:
+                num_bodies = 0
+            elif edges_id is None:
+                # One body. No value is read, so that jax.jit can build it.
+                num_bodies = 1
+            else:
+                num_bodies = int(jnp.max(edges_id_arr)) + 1
             tau_s_arr = _broadcast_tau_s(tau_s, (num_bodies,))
 
         return dataclasses.replace(base, edges_id=edges_id_arr, tau_s=tau_s_arr)
