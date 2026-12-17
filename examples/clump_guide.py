@@ -26,10 +26,13 @@ material/species IDs.
 #    * - :py:attr:`~jaxdem.state.State.force`, :py:attr:`~jaxdem.state.State.torque`, :py:attr:`~jaxdem.state.State.mass`, :py:attr:`~jaxdem.state.State.inertia`
 #      - ✓
 #      -
-#    * - :py:attr:`~jaxdem.state.State.pos_p`, :py:attr:`~jaxdem.state.State.rad`, :py:attr:`~jaxdem.state.State.volume`
+#    * - :py:attr:`~jaxdem.state.State.volume`, :py:attr:`~jaxdem.state.State.clump_id`
+#      - ✓
+#      -
+#    * - :py:attr:`~jaxdem.state.State.pos_p`, :py:attr:`~jaxdem.state.State.rad`
 #      -
 #      - ✓
-#    * - :py:attr:`~jaxdem.state.State.clump_id`, :py:attr:`~jaxdem.state.State.bond_id`, :py:attr:`~jaxdem.state.State.mat_id`, :py:attr:`~jaxdem.state.State.species_id`
+#    * - :py:attr:`~jaxdem.state.State.bond_id`, :py:attr:`~jaxdem.state.State.mat_id`, :py:attr:`~jaxdem.state.State.species_id`
 #      -
 #      - ✓
 #
