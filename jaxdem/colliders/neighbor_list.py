@@ -444,9 +444,11 @@ class NeighborList(Collider):
             skin_array, jax.core.Tracer
         )
         if not traced_cutoff:
-            if not bool(jnp.isfinite(cutoff_array)) or bool(cutoff_array < 0):
+            # float() reads the value: inside jax.jit a jax.numpy test of a
+            # concrete array (a cutoff from the closure) is traced.
+            if not 0 <= float(cutoff_array) < math.inf:
                 raise ValueError("cutoff must be finite and non-negative")
-            if not bool(jnp.isfinite(skin_array)) or bool(skin_array < 0):
+            if not 0 <= float(skin_array) < math.inf:
                 raise ValueError("skin must be finite and non-negative")
         if max_neighbors is not None and (
             isinstance(max_neighbors, bool)
