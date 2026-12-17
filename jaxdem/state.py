@@ -1426,7 +1426,6 @@ class State:
         ValueError
             If an input state is invalid, or if the spatial dimension (`dim`)
             or batch size (`batch_size`) does not match between states.
-            If an input state is invalid or layouts do not match.
 
         Example
         -------

@@ -1074,7 +1074,7 @@ class System:
         System
             A new :class:`System <jaxdem.system.System>` instance where each attribute is a JAX array with an
             additional leading dimension representing the stacked trajectory.
-            For example, if input `pos` was `(N, dim)`, output `pos` will be `(T, N, dim)`.
+            For example, if input `dt` was a scalar, output `dt` will have shape `(T,)`.
 
         """
         systems = list(systems)
