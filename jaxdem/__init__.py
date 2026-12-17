@@ -107,15 +107,19 @@ def __getattr__(name: str) -> Any:
         value = getattr(writers, name)
         globals()[name] = value
         return value
-    if name == "analysis":
+    if name in {"analysis", "writers"}:
         # The import binds the submodule as ``jaxdem.analysis``.
-        return _import_module(".analysis", __name__)
+        return _import_module(f".{name}", __name__)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:
-    from . import writers
-
-    # ``jaxdem.writers`` lists a checkpoint name only where it can be imported.
-    lazy = (_WRITER_NAMES & set(dir(writers))) | {"analysis"}
-    return sorted(set(globals()) | set(__all__) | lazy)
+    # No import here: ``dir`` must not load ``jaxdem.writers``. As in
+    # ``jaxdem.writers``, a checkpoint name is listed only where ``orbax``
+    # can be imported.
+    lazy = {
+        name
+        for name in _WRITER_NAMES
+        if not name.startswith("Checkpoint") or utils._installed("orbax")
+    }
+    return sorted(set(globals()) | set(__all__) | lazy | {"analysis", "writers"})
