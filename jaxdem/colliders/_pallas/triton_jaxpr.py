@@ -673,6 +673,16 @@ def _eval_integer_pow(x: jax.Array, y: int) -> jax.Array:
     return res
 
 
+def _round_away(x: jax.Array) -> jax.Array:
+    """Round a half away from zero, as ``lax.round`` does by default.
+
+    ``floor(x + 0.5)`` is wrong where that sum rounds: it gives 1 for the
+    largest float below 0.5. Here ``x - t`` is exact.
+    """
+    t = jnp.where(x < 0.0, jnp.ceil(x), jnp.floor(x))
+    return jnp.where(jnp.abs(x - t) >= 0.5, t + jnp.sign(x), t)
+
+
 def _eval_gather(
     operand: _MemView | _RegTensor,
     indices: _RegTensor,
@@ -1455,12 +1465,9 @@ def _eval_eqns(
 
         elif name == "round":
             r0 = _materialize(args[0], rv)
-            rm = params.get("rounding_method")
-            if rm is not None and "AWAY" in str(rm).upper():
-                elems = [
-                    jnp.where(e >= 0.0, jnp.floor(e + 0.5), jnp.ceil(e - 0.5))
-                    for e in r0.flat()
-                ]
+            # The method is an IntEnum: its ``str`` is "0" from Python 3.11.
+            if params.get("rounding_method") == jax.lax.RoundingMethod.AWAY_FROM_ZERO:
+                elems = [_round_away(e) for e in r0.flat()]
             else:
                 elems = [triton_rint(e) for e in r0.flat()]
             outs = [_reg(r0.shape, r0.dtype, elems)]
