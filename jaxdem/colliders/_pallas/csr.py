@@ -281,6 +281,18 @@ def _run_pallas_csr_forces(
     return raw if isinstance(raw, tuple) else (raw,)
 
 
+def _history_index_fits(history: Any) -> bool:
+    """False when a flat history index ``slot * width + c`` passes the index integer.
+
+    The force and the remap kernels compute that index in the integer of the
+    pair slots, which is int32 without x64. The pure path indexes slot and
+    component separately, so it has no such limit.
+    """
+    from .._partition import _index_limit
+
+    return int(history.size) < _index_limit()
+
+
 def can_use_pallas_csr_forces(
     state: State,
     system: System,
@@ -289,6 +301,9 @@ def can_use_pallas_csr_forces(
     quasistatic: bool,
 ) -> bool:
     if not is_pallas_enabled() or state.N == 0 or has_manual_axes(state, system):
+        return False
+    history = getattr(system.collider, "history", None)
+    if history is not None and not _history_index_fits(history):
         return False
     pos = state.pos
     entries = _extract_router_entries(system.force_model, int(pos.shape[-1]))
@@ -716,6 +731,7 @@ def pallas_remap_csr_history(
         not is_pallas_enabled()
         or old_nbr.size == 0
         or old_hist.size == 0
+        or not _history_index_fits(old_hist)
         or old_offsets.shape[-1] <= 1
         or has_manual_axes(old_hist, old_offsets, old_nbr, new_offsets, new_nbr)
     ):
