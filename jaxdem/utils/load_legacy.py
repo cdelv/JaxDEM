@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 import h5py  # type: ignore[import-untyped]
 import numpy as np
 
+from ..factory import _LIBRARY_FRAMES
 from .quaternion import Quaternion
 from .linalg import norm
 
@@ -158,7 +159,8 @@ def load_legacy_state(path: str) -> State:
 
     if mapped:
         warnings.warn(
-            f"load_legacy_state: ignoring unknown fields {sorted(mapped)}", stacklevel=2
+            f"load_legacy_state: ignoring unknown fields {sorted(mapped)}",
+            skip_file_prefixes=_LIBRARY_FRAMES,
         )
 
     state = State.create(
@@ -262,7 +264,7 @@ def _compute_w_b(
             "load_legacy_dp: cannot compute w_b for 3D without ref_pos, "
             "element_adjacency_edges, and elements. Set dp.w_b manually or "
             "re-create the model from vertices.",
-            stacklevel=3,
+            skip_file_prefixes=_LIBRARY_FRAMES,
         )
         return None
 
@@ -376,7 +378,8 @@ def load_legacy_dp(
 
     if dropped:
         warnings.warn(
-            f"load_legacy_dp: dropped obsolete fields {sorted(dropped)}", stacklevel=2
+            f"load_legacy_dp: dropped obsolete fields {sorted(dropped)}",
+            skip_file_prefixes=_LIBRARY_FRAMES,
         )
 
     if "w_b" not in mapped or mapped["w_b"] is None:
@@ -393,7 +396,8 @@ def load_legacy_dp(
     unknown = sorted(set(mapped) - new_fields)
     if unknown:
         warnings.warn(
-            f"load_legacy_dp: ignoring unknown fields {unknown}", stacklevel=2
+            f"load_legacy_dp: ignoring unknown fields {unknown}",
+            skip_file_prefixes=_LIBRARY_FRAMES,
         )
 
     return DeformableParticleModel(**kw)

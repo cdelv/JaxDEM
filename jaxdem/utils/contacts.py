@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
 
+from ..factory import _LIBRARY_FRAMES
 from ._pair_candidates import (
     _check_search,
     _collect_pair_candidates,
@@ -828,7 +829,10 @@ def _prune_rattlers(
             break
         active[remove] = False
     if group_ids.size and not np.any(active):
-        warnings.warn("No valid particles remain after rattler pruning.", stacklevel=3)
+        warnings.warn(
+            "No valid particles remain after rattler pruning.",
+            skip_file_prefixes=_LIBRARY_FRAMES,
+        )
     return jnp.asarray(group_ids[~active]), jnp.asarray(group_ids[active])
 
 
