@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -177,15 +178,21 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> Any:
-    if name in {
+# Loaded at the first access: they need the optional ``orbax`` package.
+_CHECKPOINT_NAMES = frozenset(
+    {
         "CheckpointLoader",
         "CheckpointModelLoader",
         "CheckpointModelWriter",
         "CheckpointTrainerLoader",
         "CheckpointTrainerWriter",
         "CheckpointWriter",
-    }:
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _CHECKPOINT_NAMES:
         try:
             from . import checkpoints
         except ModuleNotFoundError as exc:
@@ -200,5 +207,17 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _installed(package: str) -> bool:
+    """Whether ``package`` can be imported. It is not imported."""
+    try:
+        return find_spec(package) is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    # The checkpoint names are listed only where ``orbax`` is installed.
+    # ``help`` and ``inspect.getmembers`` read each listed name, and must keep
+    # working on an installation without the ``io`` extra.
+    lazy = _CHECKPOINT_NAMES if _installed("orbax") else frozenset()
+    return sorted(set(globals()) | set(__all__) | lazy)

@@ -180,17 +180,21 @@ __all__ = [
 ]
 
 
+# Loaded at the first access: they need the optional ``h5py`` package.
+_LAZY = {
+    "h5": ".h5",
+    "load_legacy": ".load_legacy",
+    "load": ".h5",
+    "save": ".h5",
+    "load_legacy_dp": ".load_legacy",
+    "load_legacy_simulation": ".load_legacy",
+    "load_legacy_state": ".load_legacy",
+    "load_legacy_system": ".load_legacy",
+}
+
+
 def __getattr__(name: str) -> Any:
-    module_name = {
-        "h5": ".h5",
-        "load_legacy": ".load_legacy",
-        "load": ".h5",
-        "save": ".h5",
-        "load_legacy_dp": ".load_legacy",
-        "load_legacy_simulation": ".load_legacy",
-        "load_legacy_state": ".load_legacy",
-        "load_legacy_system": ".load_legacy",
-    }.get(name)
+    module_name = _LAZY.get(name)
     if module_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     try:
@@ -207,4 +211,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(__all__) | set(_LAZY))

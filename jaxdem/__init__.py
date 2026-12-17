@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from importlib import import_module as _import_module
 from importlib.metadata import PackageNotFoundError, version as _package_version
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,7 @@ from .state import BodyTopology, State, body_topology
 from .system import System
 
 if TYPE_CHECKING:
+    from . import analysis as analysis
     from .writers import (
         CheckpointLoader as CheckpointLoader,
         CheckpointModelLoader as CheckpointModelLoader,
@@ -82,8 +84,9 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> Any:
-    if name in {
+# Loaded from ``jaxdem.writers`` at the first access.
+_WRITER_NAMES = frozenset(
+    {
         "CheckpointLoader",
         "CheckpointModelLoader",
         "CheckpointModelWriter",
@@ -93,14 +96,26 @@ def __getattr__(name: str) -> Any:
         "H5Writer",
         "VTKBaseWriter",
         "VTKWriter",
-    }:
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _WRITER_NAMES:
         from . import writers
 
         value = getattr(writers, name)
         globals()[name] = value
         return value
+    if name == "analysis":
+        # The import binds the submodule as ``jaxdem.analysis``.
+        return _import_module(".analysis", __name__)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    from . import writers
+
+    # ``jaxdem.writers`` lists a checkpoint name only where it can be imported.
+    lazy = (_WRITER_NAMES & set(dir(writers))) | {"analysis"}
+    return sorted(set(globals()) | set(__all__) | lazy)
