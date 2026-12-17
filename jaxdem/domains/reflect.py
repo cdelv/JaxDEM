@@ -32,6 +32,16 @@ class ReflectDomain(Domain):
     When a particle moves beyond the defined `box_size`, the domain reflects
     its position back into the box. It also reverses the velocity component
     normal to the boundary.
+
+    Notes
+    -----
+    With ``restitution_coefficient = 1`` (the default) a bounce keeps the
+    energy of a body that moves freely or under a constant force such as
+    gravity. A contact force that acts on the body while it bounces adds
+    energy, of the order of ``(omega * dt)**2`` of the energy of the bounce
+    for a contact of angular frequency ``omega``. A dense packing that presses
+    on the walls then heats up. For such a system use a restitution below 1,
+    or a smaller time step.
     """
 
     search_geometry = SearchGeometry.ORTHOGONAL

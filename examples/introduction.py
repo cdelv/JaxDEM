@@ -32,8 +32,9 @@ state = jdem.State.create(pos=[[0.0, 0.0, 0.0]], vel=[[1.0, 0.0, 0.0]])
 # Initialize the Simulation System
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Next, create a :py:class:`jaxdem.system.System` for the global configuration
-# (domain, force model, collider, integrator, and time step). Only the spatial
-# dimension needs to match the state.
+# (domain, force model, collider, integrator, and time step). The system is
+# made for the shape of the state: the number of particles and the spatial
+# dimension.
 #
 # Always call :py:meth:`jaxdem.system.System.initialize` once before stepping
 # so initial forces and spatial-search caches are prepared for the first
