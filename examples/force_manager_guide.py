@@ -41,8 +41,11 @@ print("Updated gravity:", system.force_manager.gravity)
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # Queue loads into the manager's buffers before a step;
 # :py:meth:`~jaxdem.forces.force_manager.ForceManager.apply` consumes and
-# clears the buffers on every physical step. Note that ``add_force*`` and
-# ``add_torque*`` return only the updated ``system`` (not ``(state, system)``).
+# clears the buffers on every physical step.
+# :py:meth:`~jaxdem.system.System.initialize` evaluates the forces too, so it
+# also consumes and clears the buffers: queue the load of the first step after
+# it. Note that ``add_force*`` and ``add_torque*`` return only the updated
+# ``system`` (not ``(state, system)``).
 #
 # * :py:meth:`~jaxdem.forces.force_manager.ForceManager.add_force` /
 #   :py:meth:`~jaxdem.forces.force_manager.ForceManager.add_torque` apply to
@@ -57,6 +60,7 @@ print("Updated gravity:", system.force_manager.gravity)
 
 state = jdem.State.create(pos=jnp.array([[0.0, 0.0], [3.0, 0.0]]))
 system = jdem.System.create(state.shape)
+state, system = jdem.System.initialize(state, system)
 
 system = jdem.ForceManager.add_force(state, system, jnp.array([[1.0, 0.0], [0.5, 0.0]]))
 system = jdem.ForceManager.add_force_at(
@@ -66,8 +70,8 @@ system = jdem.ForceManager.add_torque(state, system, torque=jnp.array([[0.1], [0
 print("Buffered external force:\n", system.force_manager.external_force)
 print("Buffered external torque:\n", system.force_manager.external_torque)
 
-state, system = jdem.System.initialize(state, system)
 state, system = jdem.System.step(state, system)
+print("Force applied in that step:\n", state.force)
 print("Buffers cleared after step:", bool(jnp.all(system.force_manager.external_force == 0)))
 
 # %%
