@@ -156,8 +156,13 @@ class Trainer(Factory, ABC):
 
     @property
     def model(self) -> Any:
-        """Return the live model rebuilt from (graphdef, graphstate)."""
-        model, *_ = nnx.merge(self.graphdef, self.graphstate)
+        """Return a copy of the model, rebuilt from (graphdef, graphstate).
+
+        The copy has its own variables. A forward call, ``reset`` or ``eval``
+        on it does not change the trainer: its weights and its recurrent
+        carry stay as they are.
+        """
+        model, *_ = nnx.merge(self.graphdef, self.graphstate, copy=True)
         return model
 
     @staticmethod
