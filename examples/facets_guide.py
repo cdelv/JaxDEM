@@ -191,9 +191,9 @@ print("Selective router created:", type(selective_router).__name__)
 # ~~~~~~~~~~~~~~~~~
 # :py:class:`~jaxdem.writers.vtk_writer.VTKWriter` separates ordinary spheres
 # (``spheres``), facet vertices (``facet_spheres``), and facet faces
-# (``facets``). Note that the ``facets`` writer draws sheets at half-thickness
-# (``rad / 2``) while contacts use full Minkowski ``rad``, so ParaView may show
-# a small visual gap of ``rad / 2`` at contact:
+# (``facets``). The ``facets`` writer draws each sheet with its full thickness
+# ``rad``, the radius that the contact law uses, so ParaView shows a facet and
+# a sphere that touch at contact:
 
 tmp_dir = Path(tempfile.mkdtemp(prefix="jaxdem-facets-guide-"))
 with jdem.VTKWriter(
