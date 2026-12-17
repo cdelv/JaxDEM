@@ -121,7 +121,7 @@ if compression.reason != CompressionReason.TARGET_REACHED:
     )
 state, fire_system, final_phi, final_pe = compression
 print(
-    f"After compression: phi={float(final_phi):.4f}, PE/node={float(final_pe):.3e}, "
+    f"After compression: phi={float(final_phi):.4f}, PE={float(final_pe):.3e}, "
     f"box={np.round(fire_system.domain.box_size, 3)}"
 )
 
