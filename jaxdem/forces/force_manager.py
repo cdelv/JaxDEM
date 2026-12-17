@@ -100,7 +100,11 @@ class ForceManager:
         state_shape:
             Shape of the state position array, typically ``(..., dim)``.
         gravity:
-            Optional initial gravitational acceleration. Defaults to zeros of shape ``(dim,)``.
+            Optional initial gravitational acceleration, one component for
+            each axis: shape ``(dim,)``. Defaults to zeros. Leading axes are
+            kept as they are and not checked: they are a batch for
+            ``jax.vmap`` (a stacked system has ``(B, dim)``), or one value
+            for each particle.
         force_functions:
             Sequence of callables or tuples. Signature of ForceFunc:
             ``(pos, state, system) -> (Force, Torque)``. Signature of
@@ -113,6 +117,12 @@ class ForceManager:
             - ``(func, energy, bool)``  -> ``(func, energy, bool)``
             - ``(func, None, bool)``    -> ``(func, None, bool)``
 
+        Raises
+        ------
+        ValueError
+            If the last axis of ``gravity`` does not have length ``dim``. A
+            scalar is refused too.
+
         """
         dim = state_shape[-1]
         gravity = (
@@ -120,6 +130,10 @@ class ForceManager:
             if gravity is None
             else jnp.asarray(gravity, dtype=float)
         )
+        if gravity.shape[-1:] != (dim,):
+            raise ValueError(
+                f"gravity must have shape ({dim},), got shape {gravity.shape}."
+            )
         external_force = jnp.zeros(state_shape, dtype=float)
         external_force_com = jnp.zeros(state_shape, dtype=float)
 
