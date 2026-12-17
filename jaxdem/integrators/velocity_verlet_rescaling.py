@@ -104,13 +104,21 @@ class VelocityVerletRescaling(VelocityVerlet):
         Raises
         ------
         ValueError
-            If `temperature` is negative or not finite, `k_B` is not finite
-            and positive, or `rescale_every` is not a positive Python
-            integer. A traced value is not checked.
+            If `temperature` or `k_B` is an array with a shape, `temperature`
+            is negative or not finite, `k_B` is not finite and positive, or
+            `rescale_every` is not a positive Python integer. A traced value
+            is not checked.
         """
         # As in Langevin.Create: a traced value has no check (its host value
         # is None), so that jax.vmap and jax.jit can build the thermostat.
         target, boltzmann = _host_value(temperature), _host_value(k_B)
+        for name, number in (("temperature", target), ("k_B", boltzmann)):
+            if number is not None and number.ndim != 0:
+                raise ValueError(
+                    f"`{name}` takes one number, got an array of shape "
+                    f"{number.shape}. For a batch of thermostats use jax.vmap "
+                    "over the value."
+                )
         if target is not None and (not math.isfinite(target) or target < 0):
             raise ValueError("`temperature` must be finite and nonnegative.")
         if boltzmann is not None and (not math.isfinite(boltzmann) or boltzmann <= 0):

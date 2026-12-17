@@ -120,25 +120,37 @@ class LangevinNPT(Langevin):
         Raises
         ------
         ValueError
-            If `temperature` or `gamma` is negative or not finite, `pressure`
-            is not finite, or `tau_p`, `compressibility` or `k_B` is not
-            finite and positive. A traced value is not checked.
+            If a value is an array with a shape, if `temperature` or `gamma`
+            is negative or not finite, `pressure` is not finite, or `tau_p`,
+            `compressibility` or `k_B` is not finite and positive. A traced
+            value is not checked.
         """
         # As in Langevin.Create: a traced value has no check (its host value
         # is None), so that jax.vmap and jax.jit can build the integrator.
-        target, load, friction = map(_host_value, (temperature, pressure, gamma))
+        host = {
+            "temperature": _host_value(temperature),
+            "pressure": _host_value(pressure),
+            "gamma": _host_value(gamma),
+            "tau_p": _host_value(tau_p),
+            "compressibility": _host_value(compressibility),
+            "k_B": _host_value(k_B),
+        }
+        for name, number in host.items():
+            if number is not None and number.ndim != 0:
+                raise ValueError(
+                    f"`{name}` takes one number, got an array of shape "
+                    f"{number.shape}. For a batch of integrators use jax.vmap "
+                    "over the value."
+                )
+        target, load, friction = host["temperature"], host["pressure"], host["gamma"]
         if target is not None and (not math.isfinite(target) or target < 0):
             raise ValueError("`temperature` must be finite and nonnegative.")
         if load is not None and not math.isfinite(load):
             raise ValueError("`pressure` must be finite.")
         if friction is not None and (not math.isfinite(friction) or friction < 0):
             raise ValueError("`gamma` must be finite and nonnegative.")
-        for name, value in (
-            ("tau_p", tau_p),
-            ("compressibility", compressibility),
-            ("k_B", k_B),
-        ):
-            number = _host_value(value)
+        for name in ("tau_p", "compressibility", "k_B"):
+            number = host[name]
             if number is not None and (not math.isfinite(number) or number <= 0):
                 raise ValueError(f"`{name}` must be finite and positive.")
         labels = (

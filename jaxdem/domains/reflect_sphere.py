@@ -81,20 +81,26 @@ class ReflectSphereDomain(Domain):
         ------
         ValueError
             If `box_size` or `anchor` have the wrong shape, or if
-            `restitution_coefficient` is outside `(0, 1]`. A traced
-            `restitution_coefficient` is not checked.
+            `restitution_coefficient` is not one number or is outside
+            `(0, 1]`. A traced `restitution_coefficient` is not checked.
 
         """
         # A traced value has no check, so that jax.vmap and jax.jit can build
         # a batch of domains. The check reads a NumPy value: inside jax.jit a
         # comparison of a concrete JAX array is traced too.
-        if not isinstance(restitution_coefficient, jax.core.Tracer) and not (
-            0.0 < np.asarray(restitution_coefficient) <= 1.0
-        ):
-            raise ValueError(
-                "restitution_coefficient must be in (0, 1], got "
-                f"{restitution_coefficient}."
-            )
+        if not isinstance(restitution_coefficient, jax.core.Tracer):
+            host = np.asarray(restitution_coefficient)
+            if host.size != 1:
+                raise ValueError(
+                    "restitution_coefficient takes one number, got an array of "
+                    f"shape {host.shape}. For a batch of domains use jax.vmap "
+                    "over the value."
+                )
+            if not (0.0 < host <= 1.0):
+                raise ValueError(
+                    "restitution_coefficient must be in (0, 1], got "
+                    f"{restitution_coefficient}."
+                )
         # Explicit two-arg super: dataclass(slots=True) recreates the class, so
         # zero-arg super()'s __class__ cell points at the discarded original
         # and raises TypeError on Python < 3.14.
