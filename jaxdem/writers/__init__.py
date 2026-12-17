@@ -12,7 +12,9 @@ snapshots to files.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +23,24 @@ from ..factory import Factory
 if TYPE_CHECKING:
     from ..state import State
     from ..system import System
+
+
+def _report_missing_vtk(write: Callable[..., None]) -> Callable[..., None]:
+    """Give ``write`` the message of :class:`VTKWriter` when ``vtk`` is absent."""
+
+    @wraps(write)
+    def guarded(*args: Any, **kw: Any) -> None:
+        try:
+            write(*args, **kw)
+        except ModuleNotFoundError as exc:
+            if exc.name in {"vtk", "vtkmodules"}:
+                raise ImportError(
+                    "VTK output requires pip install 'JaxDEM[io]'."
+                ) from exc
+            raise
+
+    setattr(guarded, "_reports_missing_vtk", True)
+    return guarded
 
 
 @dataclass(slots=True)
@@ -40,6 +60,19 @@ class VTKBaseWriter(Factory, ABC):
     ...     ...
 
     """
+
+    def __init_subclass__(cls, **kw: Any) -> None:
+        # Each concrete writer imports ``vtk`` inside its ``write``. A direct
+        # call does not pass through VTKWriter, which checks for the package,
+        # so the check is added here, one time for each ``write``
+        # (``dataclass(slots=True)`` builds each class a second time, which
+        # is also why ``super`` takes the class by name).
+        super(VTKBaseWriter, cls).__init_subclass__(**kw)
+        write = cls.__dict__.get("write")
+        if isinstance(write, classmethod) and not hasattr(
+            write.__func__, "_reports_missing_vtk"
+        ):
+            setattr(cls, "write", classmethod(_report_missing_vtk(write.__func__)))
 
     @classmethod
     def is_active(cls, state: State, system: System) -> bool:
