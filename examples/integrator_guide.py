@@ -209,7 +209,9 @@ plt.show()
 # both force and torque residuals meet tolerance, returning a
 # :py:class:`~jaxdem.minimizers.routines.MinimizationResult` with fields
 # ``state``, ``system``, ``steps``, ``energy``, ``converged``, ``reason``, and
-# ``info`` (``force_max``, ``torque_max``):
+# ``info`` (``force_max``, ``torque_max``). ``reason`` is an integer code of
+# :py:class:`~jaxdem.minimizers.routines.TerminationReason`: look up its name
+# to print it.
 
 state = jdem.State.create(
     pos=jnp.array([[0.0, 0.0], [1.5, 0.0]]),
@@ -224,12 +226,13 @@ system = jdem.System.create(
 
 result = jdem.System.minimize(state, system, max_steps=500, force_tol=1e-6)
 state, system, steps, pe = result
+reason = jdem.minimizers.TerminationReason(int(result.reason)).name
 print(
     f"Converged={bool(result.converged)}, steps={int(steps)}, PE={float(pe):.3e}, "
-    f"force_max={float(result.info.force_max):.3e}, reason={result.reason}"
+    f"force_max={float(result.info.force_max):.3e}, reason={reason}"
 )
 if not bool(result.converged):
-    raise RuntimeError(f"Relaxation failed with reason {result.reason}.")
+    raise RuntimeError(f"Relaxation failed with reason {reason}.")
 
 # %%
 # Minimizer Details: History, AD, Custom Targets, and Checkpointing
