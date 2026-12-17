@@ -566,12 +566,15 @@ class System:
         if bonded_force_manager_kw is not None:
             import warnings
 
+            from .factory import _LIBRARY_FRAMES
+
             warnings.warn(
                 "`bonded_force_manager_kw` is deprecated (the dict is forwarded "
                 "to BondedForceModel.create, not to the manager); use "
                 "`bonded_force_model_kw` instead.",
                 DeprecationWarning,
                 stacklevel=2,
+                skip_file_prefixes=_LIBRARY_FRAMES,
             )
             if bonded_force_model_kw is None:
                 bonded_force_model_kw = bonded_force_manager_kw

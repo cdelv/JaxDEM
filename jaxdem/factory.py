@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import jax
 
+import os
 import warnings
 from abc import ABC
 from collections.abc import Callable
@@ -17,6 +18,14 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 # TypeVars for type-preserving decorators & methods
 RootT = TypeVar("RootT", bound="Factory")
 SubT = TypeVar("SubT", bound="Factory")
+
+# ``jax.named_call`` wraps ``create``, so a fixed stack level names a line of
+# jax. A warning that skips the frames of jax and of this package names the
+# line of the caller: ``warnings.warn(..., skip_file_prefixes=_LIBRARY_FRAMES)``.
+_LIBRARY_FRAMES = (
+    os.path.dirname(__file__) + os.sep,
+    os.path.dirname(jax.__file__) + os.sep,
+)
 
 
 def _normalize_key(key: str) -> str:
@@ -526,6 +535,7 @@ class Factory(ABC):
                     f"{dropped}. Expected signature: "
                     f"{sub_cls.__name__}.{create_or_ctor.__name__}{sig}",
                     stacklevel=2,
+                    skip_file_prefixes=_LIBRARY_FRAMES,
                 )
 
         # Optional: friendly arg check
