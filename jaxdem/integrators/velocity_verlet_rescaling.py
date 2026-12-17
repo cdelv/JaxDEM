@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, cast
 from . import LinearIntegrator, free_mask
 from .velocity_verlet import VelocityVerlet
 from ..utils.thermal import (
+    _host_value,
     _temperature_scale,
     compute_translational_kinetic_energy_per_particle,
     compute_rotational_kinetic_energy_per_particle,
@@ -76,13 +77,16 @@ class VelocityVerletRescaling(VelocityVerlet):
     @classmethod
     def Create(
         cls,
-        temperature: float = 1.0,
-        k_B: float = 1.0,
-        rescale_every: int = 1,
+        temperature: float | jax.Array = 1.0,
+        k_B: float | jax.Array = 1.0,
+        rescale_every: int | jax.Array = 1,
         can_rotate: bool = False,
         subtract_drift: bool = False,
     ) -> "VelocityVerletRescaling":
         """Create the thermostat from plain Python values.
+
+        `temperature`, `k_B` and `rescale_every` can be traced scalars too, so
+        that ``jax.vmap`` over a value builds a batch of thermostats.
 
         Parameters
         ----------
@@ -96,12 +100,22 @@ class VelocityVerletRescaling(VelocityVerlet):
             Include rotational DOF in the thermostat.
         subtract_drift : bool, default False
             Remove center-of-mass drift before rescaling.
+
+        Raises
+        ------
+        ValueError
+            If `temperature` is negative or not finite, `k_B` is not finite
+            and positive, or `rescale_every` is not a positive Python
+            integer. A traced value is not checked.
         """
-        if not math.isfinite(temperature) or temperature < 0:
+        # As in Langevin.Create: a traced value has no check (its host value
+        # is None), so that jax.vmap and jax.jit can build the thermostat.
+        target, boltzmann = _host_value(temperature), _host_value(k_B)
+        if target is not None and (not math.isfinite(target) or target < 0):
             raise ValueError("`temperature` must be finite and nonnegative.")
-        if not math.isfinite(k_B) or k_B <= 0:
+        if boltzmann is not None and (not math.isfinite(boltzmann) or boltzmann <= 0):
             raise ValueError("`k_B` must be finite and positive.")
-        if (
+        if not isinstance(rescale_every, jax.core.Tracer) and (
             isinstance(rescale_every, bool)
             or not isinstance(rescale_every, int)
             or rescale_every <= 0

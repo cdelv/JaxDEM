@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, cast
 
 from . import LinearIntegrator
 from .langevin import Langevin
+from ..utils.thermal import _host_value
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..state import State
@@ -85,15 +86,18 @@ class LangevinNPT(Langevin):
     @classmethod
     def Create(
         cls,
-        temperature: float = 1.0,
-        pressure: float = 1.0,
-        gamma: float = 1.0,
-        tau_p: float = 1.0,
-        compressibility: float = 1.0,
-        k_B: float = 1.0,
+        temperature: float | jax.Array = 1.0,
+        pressure: float | jax.Array = 1.0,
+        gamma: float | jax.Array = 1.0,
+        tau_p: float | jax.Array = 1.0,
+        compressibility: float | jax.Array = 1.0,
+        k_B: float | jax.Array = 1.0,
         group_id: jax.Array | None = None,
     ) -> LangevinNPT:
         """Create the integrator from plain Python values.
+
+        Each value can be a scalar array too, so that ``jax.vmap`` over a
+        value builds a batch of integrators.
 
         Parameters
         ----------
@@ -112,19 +116,30 @@ class LangevinNPT(Langevin):
         group_id : jax.Array, optional
             Integer body labels of shape ``(N,)`` in ``[0, N)`` for states
             whose bodies are sets of bonded spheres.
+
+        Raises
+        ------
+        ValueError
+            If `temperature` or `gamma` is negative or not finite, `pressure`
+            is not finite, or `tau_p`, `compressibility` or `k_B` is not
+            finite and positive. A traced value is not checked.
         """
-        if not math.isfinite(temperature) or temperature < 0:
+        # As in Langevin.Create: a traced value has no check (its host value
+        # is None), so that jax.vmap and jax.jit can build the integrator.
+        target, load, friction = map(_host_value, (temperature, pressure, gamma))
+        if target is not None and (not math.isfinite(target) or target < 0):
             raise ValueError("`temperature` must be finite and nonnegative.")
-        if not math.isfinite(pressure):
+        if load is not None and not math.isfinite(load):
             raise ValueError("`pressure` must be finite.")
-        if not math.isfinite(gamma) or gamma < 0:
+        if friction is not None and (not math.isfinite(friction) or friction < 0):
             raise ValueError("`gamma` must be finite and nonnegative.")
         for name, value in (
             ("tau_p", tau_p),
             ("compressibility", compressibility),
             ("k_B", k_B),
         ):
-            if not math.isfinite(value) or value <= 0:
+            number = _host_value(value)
+            if number is not None and (not math.isfinite(number) or number <= 0):
                 raise ValueError(f"`{name}` must be finite and positive.")
         labels = (
             jnp.zeros((0,), dtype=int)
