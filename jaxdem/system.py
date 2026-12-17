@@ -363,7 +363,9 @@ class System:
         ``mat_table``) or a registered type string plus keyword dict
         (``<component>_type`` / ``<component>_kw``). When you provide an
         instance, the method uses it as-is and ignores the corresponding
-        ``*_type`` / ``*_kw`` arguments.
+        ``*_type``. Do not pass a ``*_kw`` dict with options together with the
+        instance: the options would have no effect, so the method raises
+        ``ValueError``.
 
         Parameters
         ----------
@@ -414,22 +416,25 @@ class System:
             method creates a default `jaxdem.MaterialTable` with one generic elastic material and the "harmonic" `jaxdem.MaterialMatchmaker`.
         linear_integrator : LinearIntegrator, optional
             Pre-built linear integrator instance. Overrides
-            ``linear_integrator_type`` / ``linear_integrator_kw``.
+            ``linear_integrator_type``. Cannot be combined with options in
+            ``linear_integrator_kw``.
         rotation_integrator : RotationIntegrator, optional
             Pre-built rotation integrator instance. Overrides
-            ``rotation_integrator_type`` / ``rotation_integrator_kw``.
+            ``rotation_integrator_type``. Cannot be combined with options in
+            ``rotation_integrator_kw``.
         collider : Collider, optional
-            Pre-built collider instance. Overrides ``collider_type`` /
-            ``collider_kw``.
+            Pre-built collider instance. Overrides ``collider_type``. Cannot
+            be combined with options in ``collider_kw``.
         domain : Domain, optional
-            Pre-built domain instance. Overrides ``domain_type`` / ``domain_kw``.
+            Pre-built domain instance. Overrides ``domain_type``. Cannot be
+            combined with options in ``domain_kw``.
         force_model : ForceModel, optional
-            Pre-built force model instance. Overrides ``force_model_type`` /
-            ``force_model_kw``.
+            Pre-built force model instance. Overrides ``force_model_type``.
+            Cannot be combined with options in ``force_model_kw``.
         force_manager : ForceManager, optional
-            Pre-built force manager instance. Overrides ``force_manager_kw``.
-            Cannot be combined with a bonded force model (the bonded force
-            functions must already be part of the provided manager).
+            Pre-built force manager instance. Cannot be combined with options
+            in ``force_manager_kw``, nor with a bonded force model (the bonded
+            force functions must already be part of the provided manager).
         linear_integrator_kw : Dict[str, Any] or None, optional
             Keyword arguments forwarded to the constructor of the selected
             `LinearIntegrator` type.
@@ -492,6 +497,9 @@ class System:
             that the component does not accept.
         ValueError
             If the `domain_kw` 'box_size' or 'anchor' shapes do not match the `dim`.
+            If a pre-built component comes with a `*_kw` dict that is not empty
+            (for example `domain` with `domain_kw`), or `bonded_force_model`
+            comes with `bonded_force_model_type`.
 
         Warns
         -----
@@ -567,6 +575,30 @@ class System:
             )
             if bonded_force_model_kw is None:
                 bonded_force_model_kw = bonded_force_manager_kw
+
+        # A pre-built component is used as it is. Options for it would be lost.
+        for name, built, options in (
+            ("linear_integrator", linear_integrator, linear_integrator_kw),
+            ("rotation_integrator", rotation_integrator, rotation_integrator_kw),
+            ("collider", collider, collider_kw),
+            ("domain", domain, domain_kw),
+            ("force_model", force_model, force_model_kw),
+            ("force_manager", force_manager, force_manager_kw),
+            ("bonded_force_model", bonded_force_model, bonded_force_model_kw),
+        ):
+            if built is not None and options:
+                raise ValueError(
+                    f"Cannot combine a pre-built `{name}` with `{name}_kw`: the "
+                    f"method uses the instance as it is, so the options "
+                    f"{list(options)} would have no effect. Set them on the "
+                    f"instance, or pass `{name}_kw` without `{name}`."
+                )
+        if bonded_force_model is not None and bonded_force_model_type is not None:
+            raise ValueError(
+                "Cannot combine a pre-built `bonded_force_model` with "
+                f"`bonded_force_model_type` ({bonded_force_model_type!r}): the "
+                "method uses the instance as it is. Pass one of the two."
+            )
 
         linear_integrator_kw = (
             {} if linear_integrator_kw is None else dict(linear_integrator_kw)
