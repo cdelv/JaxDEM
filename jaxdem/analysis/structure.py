@@ -73,14 +73,21 @@ def radial_distribution(
     Raises
     ------
     ValueError
-        If ``positions`` has no frame axis or no particle, or if ``r_max`` or
-        ``bins`` is not positive.
+        If ``positions`` has no frame axis, no frame or no particle, if its
+        last axis is not 2 or 3 long, or if ``r_max`` or ``bins`` is not
+        positive.
     """
     positions = jnp.asarray(positions)
-    if positions.ndim < 3 or positions.shape[-2] == 0:
+    if positions.ndim < 3 or positions.shape[0] == 0 or positions.shape[-2] == 0:
         raise ValueError(
             "positions must have shape (frames, ..., N, dim) with at least one "
-            f"particle, got {positions.shape}"
+            f"frame and one particle, got {positions.shape}"
+        )
+    if positions.shape[-1] not in (2, 3):
+        # The volume of a shell below is the one of a disk or of a ball.
+        raise ValueError(
+            "positions must have 2 or 3 coordinates for each particle, got "
+            f"{positions.shape[-1]}"
         )
     if bins < 1:
         raise ValueError(f"bins must be at least 1, got {bins}")

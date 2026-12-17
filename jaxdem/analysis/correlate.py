@@ -171,6 +171,7 @@ def correlate(
         Must be positive. Default 10.
     max_starts : int, optional
         Largest number of start frames per lag, spread evenly over the run.
+        At least 1.
     mask : array_like, optional
         Particles to average over, such as one species, of shape ``(N,)``.
     cage : mapping, optional
@@ -180,18 +181,35 @@ def correlate(
         Pairs of frames evaluated at once. Lower it to save memory.
     **params
         Passed to ``kernel``.
+
+    Raises
+    ------
+    ValueError
+        If ``data`` holds no array or has no particle axis, if ``steps`` does
+        not hold one increasing integer for each of at least two frames, if
+        ``lags`` is empty or names a lag that no two frames have, or if
+        ``per_decade`` or ``max_starts`` is not positive.
     """
     data = jax.tree.map(jnp.asarray, data)
-    frames = len(jax.tree.leaves(data)[0])
+    leaves = jax.tree.leaves(data)
+    if not leaves:
+        raise ValueError("data must hold at least one array")
+    frames = len(leaves[0])
     times = np.arange(frames) if steps is None else np.asarray(steps)
     if times.shape != (frames,) or not np.issubdtype(times.dtype, np.integer):
         raise ValueError("steps must hold one integer per frame")
     if frames < 2 or np.any(np.diff(times) <= 0):
         raise ValueError("steps must increase and cover at least two frames")
+    if max_starts is not None and max_starts < 1:
+        raise ValueError(f"max_starts must be at least 1, got {max_starts}")
     if lags is None:
+        if not per_decade > 0:
+            raise ValueError(f"per_decade must be positive, got {per_decade}")
         chosen = _common_lags(times, per_decade)
     else:
         chosen = np.unique(np.asarray(lags, dtype=int))
+        if chosen.size == 0:
+            raise ValueError("lags must hold at least one lag")
     first, second, index = _frame_pairs(times, chosen, max_starts)
     counts = np.bincount(index, minlength=len(chosen))
     if np.any(counts == 0):
