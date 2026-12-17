@@ -285,6 +285,8 @@ def generate_thomson_mesh(
     units as the returned mesh positions. The minimization adds a harmonic
     penalty on fractional overlap, ``max(0, (r_i + r_j - d_ij) / (r_i + r_j))``.
     """
+    if nv < 1:
+        raise ValueError(f"nv must be >= 1; got nv={nv}.")
     key = jax.random.PRNGKey(
         int(np.random.randint(0, 1000000000)) if seed is None else seed
     )

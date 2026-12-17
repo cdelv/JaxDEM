@@ -64,7 +64,11 @@ def duplicate_clump_template(template: State, com_positions: jnp.ndarray) -> Sta
     com_positions = jnp.asarray(com_positions, dtype=float)
     M, dim = com_positions.shape
     Ns = template.N
-    assert dim == template.dim
+    if dim != template.dim:
+        raise ValueError(
+            f"com_positions has {dim} coordinates for each position, and the "
+            f"template has dimension {template.dim}."
+        )
 
     # repeat template leaf shaped (Ns, ...) -> (M*Ns, ...)
     def tile0(x: jax.Array) -> jax.Array:
