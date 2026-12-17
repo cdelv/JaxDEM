@@ -58,6 +58,13 @@ state.vel = state.vel.at[0].set(jnp.array([2.0, -1.0]))
 print("Updated vel:\n", state.vel)
 
 # %%
+# .. warning::
+#    An assignment to ``state.rad`` after the creation changes only that field:
+#    :py:attr:`~jaxdem.state.State.volume`, :py:attr:`~jaxdem.state.State.mass`,
+#    :py:attr:`~jaxdem.state.State.inertia` and the cached search radius
+#    ``state._rad`` keep the values of the old radius. To change the radii,
+#    build a new state with :py:meth:`~jaxdem.state.State.create`.
+#
 # Inside JAX transformations (``jit``, ``vmap``, ``scan``), a function works on
 # its own copy of the :py:class:`~jaxdem.state.State` that it receives: JAX
 # rebuilds the object from its arrays at the boundary. An assignment to an

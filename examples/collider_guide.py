@@ -190,23 +190,32 @@ print(
 #   rounded capacities for both pooled :py:class:`~jaxdem.colliders.neighbor_list.NeighborList`
 #   (``max_neighbors``) and dense :py:meth:`~jaxdem.colliders.Collider.create_neighbor_list`
 #   queries (``query_max_neighbors``).
+#
+# The snapshot below is dilute (packing fraction 0.20): disks of radius 0.4 and
+# 0.6 on a grid of spacing 2.0 cannot touch, so the measurement finds no
+# candidate pair. The estimate gives the capacity for the target density.
 
-state_dense = jdem.utils.grid_state(n_per_axis=(4, 4), spacing=2.0)
-state_dense.rad = jnp.where(jnp.arange(state_dense.N) % 2 == 0, 0.4, 0.6)
+# Give the radii to State.create. An assignment to state.rad afterwards
+# leaves the volume and the cached search radius at their old values.
+grid = jdem.utils.grid_state(n_per_axis=(4, 4), spacing=2.0)
+state_mix = jdem.State.create(
+    pos=grid.pos,
+    rad=jnp.where(jnp.arange(grid.N) % 2 == 0, 0.4, 0.6),
+)
 sys_probe = jdem.System.create(
-    state=state_dense,
+    state=state_mix,
     domain_type="periodic",
     domain_kw={"box_size": jnp.array([8.0, 8.0])},
 )
 
-stats = measure_neighbor_candidates(state_dense, sys_probe, skin_fraction=0.1)
+stats = measure_neighbor_candidates(state_mix, sys_probe, skin_fraction=0.1)
 print(
     f"Current snapshot: mean_deg={stats.mean_degree:.2f}, "
     f"max_deg={stats.max_degree}, list_cutoff={stats.list_cutoff:.2f}"
 )
 
 est = estimate_neighbor_capacity(
-    state_dense,
+    state_mix,
     sys_probe,
     packing_fraction=0.75,
     skin_fraction=0.1,
@@ -219,7 +228,7 @@ print(
 )
 
 sys_sized = jdem.System.create(
-    state=state_dense,
+    state=state_mix,
     domain_type="periodic",
     domain_kw={"box_size": jnp.array([8.0, 8.0])},
     collider_type="neighbor_list",
@@ -229,7 +238,7 @@ sys_sized = jdem.System.create(
         "max_neighbors": est.max_neighbors,
     },
 )
-_, sys_sized = jdem.System.initialize(state_dense, sys_sized)
+_, sys_sized = jdem.System.initialize(state_mix, sys_sized)
 sys_sized.check_overflow()
 
 # %%
@@ -245,6 +254,11 @@ sys_sized.check_overflow()
 #   capacities are unchanged (forces a cache rebuild on the next query).
 # * Use :py:func:`jaxdem.colliders.refresh_collider` when ``N`` or capacities
 #   changed (pass ``reset_history=True`` only if pair identities changed).
+#
+# To change radii, build a new state with
+# :py:meth:`~jaxdem.state.State.create` (an assignment to ``state.rad`` leaves
+# the volume and the cached search radius at their old values; see
+# :doc:`../auto_examples/state_guide`).
 #
 # .. code-block:: python
 #
