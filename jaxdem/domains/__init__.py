@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from abc import ABC
 from dataclasses import dataclass, replace
@@ -177,7 +178,10 @@ class Domain(Factory, ABC):
         Raises
         ------
         ValueError
-            If `box_size` or `anchor` do not have shape `(dim,)`.
+            If `box_size` or `anchor` do not have shape `(dim,)`, if
+            `box_size` has a value that is not finite and positive, or if
+            `anchor` has a value that is not finite. A traced `box_size` or
+            `anchor` has the shape check only.
 
         """
         if box_size is None:
@@ -198,13 +202,14 @@ class Domain(Factory, ABC):
                 f"anchor must have shape ({dim},), got shape {anchor.shape}."
             )
 
+        # The checks read NumPy values: inside jax.jit a jax.numpy test of a
+        # concrete array (a box from the closure) is traced and has no value.
         if not isinstance(box_size, jax.core.Tracer):
-            if not bool(jnp.all(jnp.isfinite(box_size))) or not bool(
-                jnp.all(box_size > 0)
-            ):
+            host_box = np.asarray(box_size)
+            if not np.all(np.isfinite(host_box)) or not np.all(host_box > 0):
                 raise ValueError("box_size must contain only finite positive values.")
-        if not isinstance(anchor, jax.core.Tracer) and not bool(
-            jnp.all(jnp.isfinite(anchor))
+        if not isinstance(anchor, jax.core.Tracer) and not np.all(
+            np.isfinite(np.asarray(anchor))
         ):
             raise ValueError("anchor must contain only finite values.")
 

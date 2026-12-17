@@ -358,6 +358,11 @@ def compute_temperature(
         If `k_B` is not finite and positive. A traced `k_B` (under
         ``jax.jit`` or ``jax.vmap``) is not checked.
 
+    Notes
+    -----
+    `can_rotate` is a Python boolean that selects the code path: it cannot be
+    a traced value.
+
     """
     _validate_k_B(k_B)
     n_dof, _, _ = count_dynamic_dofs(state, can_rotate, subtract_drift)
@@ -424,6 +429,11 @@ def set_temperature(
         finite and positive. A traced value (under ``jax.jit`` or
         ``jax.vmap``) is not checked.
 
+    Notes
+    -----
+    `can_rotate` and `subtract_drift` are Python booleans that select the
+    code path: they cannot be traced values.
+
     """
     _validate_temperature(target_temperature, k_B)
     key = _prng_key(seed)
@@ -484,6 +494,11 @@ def scale_to_temperature(
         If `target_temperature` is negative or not finite, or `k_B` is not
         finite and positive. A traced value (under ``jax.jit`` or
         ``jax.vmap``) is not checked.
+
+    Notes
+    -----
+    `can_rotate` and `subtract_drift` are Python booleans that select the
+    code path: they cannot be traced values.
 
     """
     _validate_temperature(target_temperature, k_B)

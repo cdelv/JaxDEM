@@ -476,7 +476,10 @@ def minimize(
         System containing the optimizer and force models. The objective is
         physical potential energy unless ``system.target_fn`` is set.
     max_steps : int, optional
-        Maximum number of optimizer updates. Defaults to 10000.
+        Maximum number of optimizer updates. Defaults to 10000. A Python
+        integer: it is a static argument of the compiled function, so it
+        cannot be a traced value. The tolerances and the pressure arguments
+        can be traced.
     force_tol : float, optional
         Absolute tolerance on the maximum Euclidean force norm over free
         bodies. AD objectives use their body-position gradient instead.

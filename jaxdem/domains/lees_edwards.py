@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -248,7 +249,11 @@ class LeesEdwardsDomain(PeriodicDomain):
         gamma = jnp.asarray(gamma, dtype=float)
         if gamma.ndim != 0:
             raise ValueError(f"gamma must be a scalar, got shape {gamma.shape}.")
-        if not isinstance(gamma, jax.core.Tracer) and not bool(jnp.isfinite(gamma)):
+        # NumPy reads the value: inside jax.jit, jnp.isfinite of a concrete
+        # array (a strain from the closure) is traced and has no value.
+        if not isinstance(gamma, jax.core.Tracer) and not np.isfinite(
+            np.asarray(gamma)
+        ):
             raise ValueError("gamma must be finite.")
 
         gamma_dot = jnp.asarray(gamma_dot, dtype=float)
@@ -256,8 +261,8 @@ class LeesEdwardsDomain(PeriodicDomain):
             raise ValueError(
                 f"gamma_dot must be a scalar, got shape {gamma_dot.shape}."
             )
-        if not isinstance(gamma_dot, jax.core.Tracer) and not bool(
-            jnp.isfinite(gamma_dot)
+        if not isinstance(gamma_dot, jax.core.Tracer) and not np.isfinite(
+            np.asarray(gamma_dot)
         ):
             raise ValueError("gamma_dot must be finite.")
 
