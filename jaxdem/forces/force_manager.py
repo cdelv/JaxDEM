@@ -168,6 +168,11 @@ class ForceManager:
             scalar is refused too.
 
         """
+        if len(state_shape) < 2:
+            raise ValueError(
+                "`state_shape` must be (..., N, dim), the shape of `state.pos`: "
+                f"the number of particles, then the dimension. Got {state_shape!r}."
+            )
         dim = state_shape[-1]
         gravity = (
             jnp.zeros(dim, dtype=float)
