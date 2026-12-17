@@ -555,6 +555,7 @@ def jam_bisection(
         required for acceptance.
     packing_fraction_increment : float, optional
         Additive step in packing fraction used before finding an upper bound.
+        It must be finite and positive.
     verbose : bool, optional
         Print packing fraction, value, and minimizer steps for each trial.
     criterion : {"energy", "pressure", "total_overlap", "mean_overlap"}, optional
@@ -595,8 +596,11 @@ def jam_bisection(
     Raises
     ------
     ValueError
-        If ``system.target_fn`` is set, ``criterion`` is unknown, or
-        ``band_factor`` is not finite and greater than one.
+        If ``system.target_fn`` is set, ``criterion`` is unknown,
+        ``band_factor`` is not finite and greater than one, or
+        ``packing_fraction_increment`` is not finite and positive. A traced
+        ``packing_fraction_increment`` is not checked: with zero, a negative
+        value or NaN the search then finds no upper bound and returns NaN.
 
     Notes
     -----
@@ -607,6 +611,11 @@ def jam_bisection(
     ``jax.vmap``.
     """
     _check_criterion(criterion, band_factor)
+    increment: Any = packing_fraction_increment
+    if not isinstance(increment, jax.core.Tracer) and (
+        not math.isfinite(increment) or increment <= 0.0
+    ):
+        raise ValueError("packing_fraction_increment must be finite and positive")
     options = _minimizer_kwargs(minimizer_kwargs)
     return _jam_bisection(
         state,
