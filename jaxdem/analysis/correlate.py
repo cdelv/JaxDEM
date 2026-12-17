@@ -43,8 +43,8 @@ def log_steps(
     """
     if not 1 <= shortest <= period <= total:
         raise ValueError("shortest, period and total must increase from 1")
-    if not per_decade > 0:
-        raise ValueError(f"per_decade must be positive, got {per_decade}")
+    if not 0 < per_decade < np.inf:
+        raise ValueError(f"per_decade must be positive and finite, got {per_decade}")
     points = 1 + int(np.ceil(per_decade * np.log10(period / shortest)))
     offsets = np.rint(np.geomspace(shortest, period, points)).astype(int)
     steps = np.arange(0, total, period)[:, None] + np.append(0, offsets)
@@ -165,10 +165,11 @@ def correlate(
         Defaults to ``0, 1, 2, ...``.
     lags : array_like, optional
         Lags in steps. By default about ``per_decade`` lags per decade are
-        chosen from those that the frames contain.
+        chosen from those that the frames contain. A negative lag gives the
+        kernel a later frame as ``start`` and an earlier frame as ``end``.
     per_decade : int, optional
         Number of default lags per decade, used when ``lags`` is not given.
-        Must be positive. Default 10.
+        Must be positive and finite. Default 10.
     max_starts : int, optional
         Largest number of start frames per lag, spread evenly over the run.
         At least 1.
@@ -187,8 +188,9 @@ def correlate(
     ValueError
         If ``data`` holds no array or has no particle axis, if ``steps`` does
         not hold one increasing integer for each of at least two frames, if
-        ``lags`` is empty or names a lag that no two frames have, or if
-        ``per_decade`` or ``max_starts`` is not positive.
+        ``lags`` is empty or names a lag that no two frames have, if
+        ``per_decade`` is not positive and finite, or if ``max_starts`` is not
+        positive.
     """
     data = jax.tree.map(jnp.asarray, data)
     leaves = jax.tree.leaves(data)
@@ -203,8 +205,10 @@ def correlate(
     if max_starts is not None and max_starts < 1:
         raise ValueError(f"max_starts must be at least 1, got {max_starts}")
     if lags is None:
-        if not per_decade > 0:
-            raise ValueError(f"per_decade must be positive, got {per_decade}")
+        if not 0 < per_decade < np.inf:
+            raise ValueError(
+                f"per_decade must be positive and finite, got {per_decade}"
+            )
         chosen = _common_lags(times, per_decade)
     else:
         chosen = np.unique(np.asarray(lags, dtype=int))
