@@ -94,11 +94,14 @@ Select hardware support (CPU, CUDA, TPU) through JAX's own extras.
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #
 # On CUDA (and supported ROCm) GPU backends, JaxDEM automatically accelerates
-# spatial colliders and built-in pair force laws using fused Pallas Triton
-# kernels dispatched via ``jax.lax.platform_dependent``. All other backends
-# (CPU, TPU, and Metal)—as well as custom user-defined force laws, custom
-# domains, ``shard_map`` sharding, and automatic differentiation—automatically
-# fall back to the Pure-JAX implementation with no code changes required.
+# spatial colliders and pair force laws using fused Pallas Triton kernels
+# dispatched via ``jax.lax.platform_dependent``. The kernels are compiled from
+# the JAX code of the force law and of the domain, so a custom force law or a
+# custom domain gets a kernel too. All other cases—CPU, TPU, and Metal
+# backends, a law or a domain with an operation that the kernel compiler does
+# not support, ``shard_map`` sharding, and automatic differentiation—
+# automatically fall back to the Pure-JAX implementation with no code changes
+# required.
 #
 # To disable Pallas kernels and force the Pure-JAX path on a GPU backend, set
 # the ``JAXDEM_DISABLE_PALLAS=1`` environment variable before running Python,
