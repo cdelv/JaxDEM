@@ -872,6 +872,8 @@ class State:
             the particles it is connected to. Pass a nested list
             (possibly with uneven lengths), or a 2D array.
             The method symmetrizes the connections and pads them with -1.
+            An entry is -1 (no partner) or an index in `[0, N)`: another value
+            raises `ValueError`.
             If `None`, defaults to no connections (shape `(..., N, 1)` filled with -1).
         mat_id : jax.typing.ArrayLike or None, optional
             Material IDs for particles. If `None`, defaults to zeros.
@@ -1237,6 +1239,14 @@ class State:
                 raise ValueError(
                     f"`bond_id` must have shape {lead} or {lead} + (K,) to fit "
                     f"the positions of shape {pos_c.shape}. Got shape={bond_shape}."
+                )
+            # The symmetrization below drops an entry that names no particle,
+            # so the bond would be lost with no message.
+            stray = conn_np[(conn_np < -1) | (conn_np >= N)]
+            if stray.size:
+                raise ValueError(
+                    "`bond_id` entries must be -1 (no partner) or the index of a "
+                    f"particle in [0, {N}). Got {int(stray[0])}."
                 )
 
             def _symmetrize(conn: Any) -> Any:
