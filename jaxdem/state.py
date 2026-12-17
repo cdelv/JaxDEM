@@ -902,6 +902,8 @@ class State:
             Optional material table providing per-material densities. When you
             provide `mat_table`, the method ignores the `mass` argument and
             computes particle masses from `density` and particle volume.
+            A `mat_id` that is not an index of the table then raises
+            `ValueError`, unless it is traced.
 
         Returns
         -------
@@ -1341,6 +1343,17 @@ class State:
         )
 
         if mat_table is not None:
+            if not isinstance(mat_id, jax.core.Tracer):
+                import numpy as np
+
+                # The lookup below takes the last material for such an id.
+                ids = np.asarray(mat_id)
+                stray = ids[(ids < 0) | (ids >= len(mat_table))]
+                if stray.size:
+                    raise ValueError(
+                        f"`mat_id` entries must lie in [0, {len(mat_table)}), the "
+                        f"size of `mat_table`. Got {int(stray[0])}."
+                    )
             density = mat_table.density[mat_id]
             mass = density * volume
         else:
