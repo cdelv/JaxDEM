@@ -14,6 +14,7 @@ import threading
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any, cast, final
 
 from .utils import linalg
@@ -515,57 +516,58 @@ class State:
             `True` if the state is internally consistent, `False` otherwise.
 
         """
+        return next(self._shape_errors(), None) is None
+
+    def _shape_errors(self) -> Iterator[str]:
+        """Yield one message for each field whose shape does not fit ``pos_c``.
+
+        :attr:`is_valid` stops at the first message. :meth:`create` reports
+        them all, with the name and the shape of each field and no array.
+        """
+        shape = self.pos_c.shape
         if not ((self.dim in (2, 3)) or (self.N == 0 and self.dim == 0)):
-            return False
-
-        for name in (
-            "pos_c",
-            "pos_p",
-            "_pos_p_rot",
-            "vel",
-            "force",
-            "facet_vertices",
-        ):
-            arr = getattr(self, name)
-            if self.pos_c.shape != arr.shape:
-                return False
-
-        ang_dim = 1 if self.dim == 2 else 3
-        expected_ang_shape = (*self.pos_c.shape[:-1], ang_dim)
-        for name in ("ang_vel", "torque", "inertia"):
-            arr = getattr(self, name)
-            if arr.shape != expected_ang_shape:
-                return False
-
-        if self.q.w.shape != (*self.pos_c.shape[:-1], 1):
-            return False
-        if self.q.xyz.shape != (*self.pos_c.shape[:-1], 3):
-            return False
-
-        for name in (
-            "rad",
-            "_rad",
-            "mass",
-            "volume",
-            "clump_id",
-            "mat_id",
-            "species_id",
-            "fixed",
-            "facet_id",
-        ):
-            arr = getattr(self, name)
-            if self.pos_c.shape[:-1] != arr.shape:
-                return False
-
-        if self.pos_c.shape[:-1] != self.bond_id.shape[:-1]:
-            return False
-
-        if self.facet_ids_extra.shape[:-1] != self.pos_c.shape[:-1]:
-            return False
-        if self.facet_vertices_extra.shape != (*self.facet_ids_extra.shape, self.dim):
-            return False
-
-        return True
+            yield f"`pos_c` has shape {shape}, and its last axis must be 2 or 3"
+            return
+        lead = shape[:-1]
+        expected = {
+            **dict.fromkeys(
+                ("pos_p", "_pos_p_rot", "vel", "force", "facet_vertices"), shape
+            ),
+            **dict.fromkeys(
+                ("ang_vel", "torque", "inertia"), (*lead, 1 if self.dim == 2 else 3)
+            ),
+            "q.w": (*lead, 1),
+            "q.xyz": (*lead, 3),
+            **dict.fromkeys(
+                (
+                    "rad",
+                    "_rad",
+                    "mass",
+                    "volume",
+                    "clump_id",
+                    "mat_id",
+                    "species_id",
+                    "fixed",
+                    "facet_id",
+                ),
+                lead,
+            ),
+        }
+        for name, want in expected.items():
+            got = attrgetter(name)(self).shape
+            if got != want:
+                yield f"`{name}` has shape {got}, expected {want}"
+        for name in ("bond_id", "facet_ids_extra"):
+            got = getattr(self, name).shape
+            if got[:-1] != lead:
+                yield f"`{name}` has shape {got}, expected {lead} + (K,)"
+        # With a `facet_ids_extra` that fits, this is its shape and `dim`.
+        want = (*lead, *self.facet_ids_extra.shape[-1:], self.dim)
+        if self.facet_vertices_extra.shape != want:
+            yield (
+                f"`facet_vertices_extra` has shape "
+                f"{self.facet_vertices_extra.shape}, expected {want}"
+            )
 
     def validate(
         self,
@@ -907,7 +909,10 @@ class State:
         Raises
         ------
         ValueError
-            If the created `State` is not valid.
+            If `pos` is not `(..., N, dim)` with `dim` 2 or 3, or if another
+            argument has a shape that does not fit `pos`. No argument
+            broadcasts: `rad` needs one value for each particle. The message
+            names the argument, its shape and the shape that fits.
 
         Example
         -------
@@ -1067,6 +1072,12 @@ class State:
                         )
                     pos_c = jnp.zeros((0, inferred_dim), dtype=float)
             else:
+                if inferred_shape == ():
+                    raise ValueError(
+                        "State.create(..., pos=None) needs an argument of shape "
+                        "(..., N) to infer the number of particles. `bond_id` "
+                        "must have shape (..., N, K) and `q` shape (..., N, 4)."
+                    )
                 if inferred_dim is None:
                     inferred_dim = 3
                 if inferred_dim not in (2, 3):
@@ -1076,11 +1087,55 @@ class State:
                 pos_c = jnp.zeros((*inferred_shape, inferred_dim), dtype=float)
         else:
             pos_c = jnp.asarray(pos, dtype=float)
+            if pos_c.ndim < 2:
+                raise ValueError(
+                    "`pos` must have shape (..., N, dim), one row for each "
+                    f"particle. Got shape={pos_c.shape}."
+                )
 
         N = pos_c.shape[-2]
         dim = pos_c.shape[-1]
+        if dim not in (2, 3) and (N, dim) != (0, 0):
+            raise ValueError(
+                "`pos` must have shape (..., N, dim) with dim 2 or 3. "
+                f"Got shape={pos_c.shape}."
+            )
         ang_dim = 1 if dim == 2 else 3
-        ang_shape = (*pos_c.shape[:-1], ang_dim)
+        lead = pos_c.shape[:-1]
+        ang_shape = (*lead, ang_dim)
+
+        def _fit(
+            name: str, value: ArrayLike | None, dtype: type, want: tuple[int, ...]
+        ) -> jax.Array | None:
+            # No argument broadcasts, so a shape that does not fit the
+            # positions fails. Say so here, before the arithmetic below does.
+            if value is None:
+                return None
+            arr = jnp.asarray(value, dtype=dtype)
+            if arr.shape != want:
+                raise ValueError(
+                    f"`{name}` must have shape {want} to fit the positions of "
+                    f"shape {pos_c.shape}. Got shape={arr.shape}."
+                )
+            return arr
+
+        pos_p = _fit("pos_p", pos_p, float, pos_c.shape)
+        vel = _fit("vel", vel, float, pos_c.shape)
+        force = _fit("force", force, float, pos_c.shape)
+        facet_vertices = _fit("facet_vertices", facet_vertices, int, pos_c.shape)
+        ang_vel = _fit("ang_vel", ang_vel, float, ang_shape)
+        torque = _fit("torque", torque, float, ang_shape)
+        inertia = _fit("inertia", inertia, float, ang_shape)
+        rad = _fit("rad", rad, float, lead)
+        _rad = _fit("_rad", _rad, float, lead)
+        volume = _fit("volume", volume, float, lead)
+        if mat_table is None:  # with a material table the method ignores `mass`
+            mass = _fit("mass", mass, float, lead)
+        clump_id = _fit("clump_id", clump_id, int, lead)
+        mat_id = _fit("mat_id", mat_id, int, lead)
+        species_id = _fit("species_id", species_id, int, lead)
+        fixed = _fit("fixed", fixed, bool, lead)
+        facet_id = _fit("facet_id", facet_id, int, lead)
 
         pos_p = (
             jnp.zeros_like(pos_c, dtype=float)
@@ -1105,13 +1160,19 @@ class State:
             )
         elif not isinstance(q, Quaternion):
             # If it's ArrayLike, assume (..., 4) with [w, x, y, z]
-            q_arr = jnp.asarray(q, dtype=float)
+            q_arr = cast(jax.Array, _fit("q", q, float, (*lead, 4)))
             q_quat = Quaternion.create(
                 w=q_arr[..., 0:1],
                 xyz=q_arr[..., 1:],
             )
         else:
             q_quat = q
+            if q.w.shape != (*lead, 1) or q.xyz.shape != (*lead, 3):
+                raise ValueError(
+                    f"`q` must have `w` of shape {(*lead, 1)} and `xyz` of shape "
+                    f"{(*lead, 3)} to fit the positions of shape {pos_c.shape}. "
+                    f"Got shapes {q.w.shape} and {q.xyz.shape}."
+                )
 
         ang_vel = (
             jnp.zeros(ang_shape, dtype=float)
@@ -1154,6 +1215,7 @@ class State:
             conn_np: Any
             try:
                 conn_np = np.asarray(bond_id, dtype=int)
+                bond_shape = conn_np.shape
                 if conn_np.ndim == n_lead:
                     # One uid per particle: (..., N) -> (..., N, 1)
                     conn_np = conn_np[..., None]
@@ -1170,6 +1232,12 @@ class State:
                 conn_np = np.full((N, width), -1, dtype=int)
                 for i, r in enumerate(rows):
                     conn_np[i, : len(r)] = r
+                bond_shape = conn_np.shape
+            if conn_np.shape[:-1] != lead:
+                raise ValueError(
+                    f"`bond_id` must have shape {lead} or {lead} + (K,) to fit "
+                    f"the positions of shape {pos_c.shape}. Got shape={bond_shape}."
+                )
 
             def _symmetrize(conn: Any) -> Any:
                 # conn: (N, W) int array of neighbor uids, -1 padded.
@@ -1326,7 +1394,9 @@ class State:
         )
 
         if not state.is_valid:
-            raise ValueError(f"State is not valid, state={state}")
+            raise ValueError(
+                "State is not valid: " + "; ".join(state._shape_errors()) + "."
+            )
 
         return state
 
