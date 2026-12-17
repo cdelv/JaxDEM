@@ -209,6 +209,23 @@ def _body_offsets(
     return state._pos_p_rot + from_anchor - mean[group_id]
 
 
+def _check_group_id(state: State, group_id: jax.Array | None) -> None:
+    """Refuse concrete body labels that are not integers of ``(N,)`` in ``[0, N)``.
+
+    The segment sums drop a label outside the range, which gives a wrong
+    virial with no message. Traced labels pass with no check.
+    """
+    if group_id is None:
+        return
+    labels = jnp.asarray(group_id)
+    if isinstance(labels, jax.core.Tracer):
+        return
+    if labels.shape != (state.N,) or not jnp.issubdtype(labels.dtype, jnp.integer):
+        raise ValueError("group_id must be an integer array of shape (N,).")
+    if bool(jnp.any((labels < 0) | (labels >= state.N))):
+        raise ValueError("group_id entries must lie in [0, N).")
+
+
 def _body_displacements(
     offsets: jax.Array, i: jax.Array, j: jax.Array, displacement: jax.Array
 ) -> jax.Array:
@@ -440,7 +457,14 @@ def compute_forces_and_virial(
         The state with pair forces and torques, the system with any refreshed
         collider cache and advanced history, and the virial of shape
         ``(dim, dim)`` or ``()``.
+
+    Raises
+    ------
+    ValueError
+        If concrete ``group_id`` labels are not integers of shape ``(N,)`` in
+        ``[0, N)``. Traced labels are not checked.
     """
+    _check_group_id(state, group_id)
     evaluated_state, system, virial = _pair_forces_and_virial(
         state,
         system,
@@ -570,6 +594,8 @@ def compute_contact_stress_tensor(
     ``group_id`` optionally supplies integer body labels of shape ``(N,)`` in
     ``[0, N)``, as for :func:`scale_to_packing_fraction <jaxdem.utils.packing_utils.scale_to_packing_fraction>`. Without it, states with
     bonds derive the labels from the bond graph through a host callback.
+    Concrete labels of another shape or dtype, or outside the range, are a
+    ``ValueError``. Traced labels are not checked.
 
     The virial is summed in one collider force pass, which is JIT-compatible
     and does not collect a contact list.
@@ -579,6 +605,7 @@ def compute_contact_stress_tensor(
     search-overflow flag.
     """
     _validate_state(state)
+    _check_group_id(state, group_id)
     if contacts is None:
         system, virial = _contact_virial(state, system, group_id)
         _check_search(system)
