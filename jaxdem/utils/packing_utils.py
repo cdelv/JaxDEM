@@ -113,7 +113,17 @@ def scale_to_packing_fraction(
     mapping their labels too when topology differs, or broadcasting one label
     array when topology is shared. The callback convenience path uses sequential
     callbacks under ``vmap``.
+
+    Raises
+    ------
+    ValueError
+        If ``new_packing_fraction`` is empty.
     """
+    if jnp.size(new_packing_fraction) == 0:  # a shape: known at trace time
+        raise ValueError(
+            "new_packing_fraction must be a number, got an empty value of "
+            f"shape {jnp.shape(new_packing_fraction)}."
+        )
     if group_id is None:
         group_id = jax.pure_callback(
             _host_body_grouping,
