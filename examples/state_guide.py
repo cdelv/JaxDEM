@@ -58,10 +58,19 @@ state.vel = state.vel.at[0].set(jnp.array([2.0, -1.0]))
 print("Updated vel:\n", state.vel)
 
 # %%
-# Inside JAX transformations (``jit``, ``vmap``, ``scan``), treat
-# :py:class:`~jaxdem.state.State` as an immutable pytree: rebind the returned
-# object or use ``dataclasses.replace``. Quaternion components are
-# immutable, so replace the whole quaternion:
+# Inside JAX transformations (``jit``, ``vmap``, ``scan``), a function works on
+# its own copy of the :py:class:`~jaxdem.state.State` that it receives: JAX
+# rebuilds the object from its arrays at the boundary. An assignment to an
+# attribute of that argument (``state.vel += dv``, as the built-in integrators
+# do) changes only the copy, so return the state and rebind it at the call
+# site: ``state, system = f(state, system)``. Do not use the object that you
+# passed in afterwards: under ``jax.disable_jit()`` there is no copy, and it
+# changes too. Assign only to an argument of the function, never to a state
+# that the function captured from an enclosing scope (inside a branch of
+# ``jax.lax.cond`` this leaks a tracer: ``UnexpectedTracerError``).
+# ``dataclasses.replace`` returns a changed copy and leaves the original as it
+# is. The same holds for :py:class:`~jaxdem.system.System`. Quaternion
+# components are immutable, so replace the whole quaternion:
 # ``state.q = dataclasses.replace(state.q, w=new_w, xyz=new_xyz)``.
 # Before a long compiled run, call :py:meth:`~jaxdem.state.State.validate`
 # (outside ``jit``) to check shapes, finiteness, and invariants.
