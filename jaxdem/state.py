@@ -2388,7 +2388,12 @@ class State:
         vertices : ArrayLike
             Vertices of one mesh, shape (V_mesh, dim). Leading batch axes are unsupported.
         faces : ArrayLike
-            Faces of the mesh (indices into vertices), shape (F, dim).
+            Faces of the mesh (indices into vertices), shape (F, dim). The
+            indices are integers and start at 0. An index in ``[-V_mesh, 0)``
+            counts from the last vertex. Any other index outside
+            ``[0, V_mesh)`` raises ``ValueError``: JAX would read the nearest
+            vertex in its place, with no message. A traced ``faces`` (inside
+            ``jax.jit``) has no such check.
         vel : ArrayLike or None, optional
             Initial linear velocity.
         force : ArrayLike or None, optional
@@ -2427,6 +2432,8 @@ class State:
         safety_factor : float, default 1.0
             Factor that scales `_rad` to enlarge the broad-phase detection box.
         """
+        import numpy as np
+
         vertices = jnp.asarray(vertices, dtype=float)
         faces = jnp.asarray(faces, dtype=int)
         dim = vertices.shape[-1]
@@ -2442,6 +2449,19 @@ class State:
                 f"have shape (V_mesh, dim). Got shape {vertices.shape}. "
                 "Call add_mesh once per mesh instead."
             )
+        if not isinstance(faces, jax.core.Tracer):
+            # JAX clamps an index outside the array with no message: the mesh
+            # would take another vertex.
+            index = np.asarray(faces)
+            n_vertices = vertices.shape[-2]
+            outside = index[(index < -n_vertices) | (index >= n_vertices)]
+            if outside.size:
+                raise ValueError(
+                    f"`faces` holds the vertex index {outside[0].item()}, and "
+                    f"`vertices` has {n_vertices} vertices. Vertex indices "
+                    f"start at 0: each one must lie in [0, {n_vertices}), or in "
+                    f"[{-n_vertices}, 0) to count from the last vertex."
+                )
         ang_dim = 1 if dim == 2 else 3
         vel_arr: Any
         force_arr: Any
