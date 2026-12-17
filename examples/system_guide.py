@@ -54,8 +54,8 @@ print("Step count:", int(system.step_count), "| time:", float(system.time))
 # 1. **By registered name and ``*_kw``** (most common) — let
 #    :py:meth:`~jaxdem.system.System.create` construct and validate it.
 # 2. **By pre-built instance** — pass ``domain=...``, ``collider=...``,
-#    ``force_model=...``, etc. directly (overrides ``*_type``/``*_kw`` and works
-#    for custom subclasses from :doc:`../auto_examples/custom_modules_guide`).
+#    ``force_model=...``, etc. directly (overrides ``*_type`` and works for
+#    custom subclasses from :doc:`../auto_examples/custom_modules_guide`).
 # 3. **Post-creation swap** — use ``dataclasses.replace`` to change an
 #    integrator or ``dt`` while preserving the rest of the system (including
 #    current domain geometry).
