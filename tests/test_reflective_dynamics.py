@@ -143,3 +143,82 @@ def test_corner_collision_uses_one_collision_time_per_wall(domain, with_clump):
     reflected, _ = system.domain.apply(state, system)
     np.testing.assert_allclose(reflected.pos[0], expected_pos, atol=1e-6)
     np.testing.assert_allclose(reflected.vel[0], expected_vel, atol=1e-6)
+
+
+def _kinetic(state, index=0):
+    """Kinetic energy of the body of particle `index`."""
+    spin = state.ang_vel
+    if state.dim == 3:
+        spin = state.q.rotate_back(state.q, spin)
+    return float(
+        0.5 * state.mass[index] * jnp.sum(state.vel[index] ** 2)
+        + 0.5 * jnp.sum(state.inertia[index] * spin[index] ** 2)
+    )
+
+
+def _clump_of(points, rad):
+    """A valid clump from sphere centers, with the mass properties of their union."""
+    points = np.asarray(points, dtype=float)
+    table = jd.MaterialTable.from_materials(
+        [jd.Material.create("elastic", young=1e4, poisson=0.3, density=1.0)]
+    )
+    state = jd.State.add_clump(
+        jd.State.create(dim=points.shape[1]),
+        pos=jnp.asarray(points),
+        rad=jnp.full(len(points), rad),
+    )
+    state = jd.utils.compute_clump_properties(state, table)
+    state.validate(strict_clumps=True)
+    return state
+
+
+def _one_wall_call(state, vel, spin, box, restitution):
+    """One call of the wall on a clump with the given velocity and spin."""
+    state.vel = jnp.tile(jnp.asarray(vel), (state.N, 1))
+    state.ang_vel = jnp.full((state.N, 1), spin)
+    system = jd.System.create(
+        state=state,
+        dt=1e-2,
+        domain_type="reflect",
+        domain_kw={
+            "box_size": jnp.asarray(box),
+            "restitution_coefficient": restitution,
+        },
+    )
+    start = _kinetic(state)
+    state, _ = system.domain.apply(state, system)
+    return state, start
+
+
+@pytest.mark.parametrize("tilt", [0.5, 1.2])
+def test_the_wall_stops_a_contact_at_the_orientation_after_its_bounce(tilt):
+    """A weight presses a tilted pair on the floor: one bounce, then a stop.
+
+    The lower sphere is past the floor for the whole step, so its bounce is at
+    the start of the step, and the pair turns with its new spin for one `dt`.
+    The weight still presses the sphere on the floor, and the wall stops it:
+    its velocity along the wall normal is then zero. The lever of the sphere
+    in that velocity is the lever after the turn. With the lever of before
+    the turn, the stop left a velocity of 5e-3 for a speed of 2.
+    """
+    gravity, dt, e = 100.0, 1e-2, 0.25
+    speed = 2.0 * gravity * dt
+    with jax.enable_x64():
+        low = np.array([1.0, 0.02])
+        high = low + 0.8 * np.array([np.cos(tilt), np.sin(tilt)])
+        state = _clump_of([low, high], 0.1)
+        lever = np.asarray(state.pos[0] - state.pos_c[0])
+        mass, inertia = float(state.mass[0]), float(state.inertia[0, 0])
+        state.force = jnp.tile(jnp.asarray([0.0, -gravity * mass]), (state.N, 1))
+        state, _ = _one_wall_call(state, [0.0, -speed], 0.0, [8.0, 8.0], e)
+        # The bounce: the sphere meets the floor with its velocity of the
+        # start of the step, and the impulse acts at the lever of the sphere.
+        impulse = (1.0 + e) * (speed - gravity * dt)
+        impulse /= 1.0 / mass + lever[0] ** 2 / inertia
+        turn = lever[0] * impulse / inertia * dt
+        assert abs(turn) > 5e-3
+        lever_x = lever[0] * np.cos(turn) - lever[1] * np.sin(turn)
+        normal = float(state.vel[0, 1]) + float(state.ang_vel[0, 0]) * lever_x
+        # The library turns a body with a series. Its error is turn**5 / 960.
+        np.testing.assert_allclose(normal, 0.0, atol=1e-10)
+        assert float(state.vel[0, 1]) > -speed
