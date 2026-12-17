@@ -918,7 +918,10 @@ def remove_rattlers(
         Current system. The rebuilt system carries over all fields except
         the state-size-dependent ones listed above.
     rattler_ids : jax.Array
-        1-D array of node IDs to remove.
+        1-D array of the integer node IDs to remove, each in ``[0, N)``. It is
+        a list of IDs, not a mask: for a boolean mask over the spheres pass
+        ``jnp.flatnonzero(mask)`` at the sphere level. An ID inside the range
+        that names no node of ``level`` removes nothing.
     level : {"sphere", "clump", "body"}
         Level of ``rattler_ids``.
 
@@ -928,6 +931,11 @@ def remove_rattlers(
         New state with rattler spheres removed and IDs re-indexed.
     system : System
         New system with matching state shape.
+
+    Raises
+    ------
+    ValueError
+        If an ID is outside ``[0, N)``.
 
     Notes
     -----
@@ -953,6 +961,11 @@ def remove_rattlers(
 
     # 1. State update.
     ids = np.asarray(rattler_ids).reshape(-1).astype(int)
+    outside = ids[(ids < 0) | (ids >= state.N)]
+    if outside.size:
+        raise ValueError(
+            f"rattler_ids must lie in [0, N) with N = {state.N}, got {outside[0]}."
+        )
     labels = _level_labels(state, "clump" if level == "sphere" else level)
     if level == "sphere":
         ids = labels[ids]
