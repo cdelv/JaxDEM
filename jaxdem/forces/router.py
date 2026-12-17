@@ -48,7 +48,8 @@ class ForceRouter(ForceModel):
     # Keep the table as pytree data so configurable law arrays participate in
     # transformations just like laws held by LawCombiner.
     table: tuple[tuple[ForceModel, ...], ...] = field(default=())
-    """A symmetric :math:`S \\times S` table where entry ``table[a][b]`` is the :class:`ForceModel <jaxdem.forces.ForceModel>` that governs interactions between species ``a`` and ``b``."""
+    """A symmetric :math:`S \\times S` table where entry ``table[a][b]`` is the :class:`ForceModel <jaxdem.forces.ForceModel>` that governs interactions between species ``a`` and ``b``.
+    The router reads the entries with ``a <= b`` only, and the constructor does not check the table: :meth:`from_dict <jaxdem.forces.router.ForceRouter.from_dict>` does."""
 
     @property
     def supports_analytical_energy_gradient(self) -> bool:
@@ -312,10 +313,23 @@ class ForceRouter(ForceModel):
         ForceRouter
             A router with the fully populated, symmetric lookup table.
 
+        Raises
+        ------
+        ValueError
+            If ``S`` is less than 1, or if a key names a species outside
+            ``[0, S)``.
+
         """
+        if S < 1:
+            raise ValueError(f"S must be 1 or more, got {S}.")
         empty = LawCombiner()  # zero-force default
         m: list[list[ForceModel]] = [[empty for _ in range(S)] for _ in range(S)]
         for (a, b), law in mapping.items():
+            if not (0 <= a < S and 0 <= b < S):
+                raise ValueError(
+                    f"The key ({a}, {b}) names a species outside [0, {S}), "
+                    f"with S={S}."
+                )
             m[a][b] = m[b][a] = law
         return ForceRouter(table=tuple(tuple(r) for r in m))
 
