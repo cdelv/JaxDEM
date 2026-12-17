@@ -6,10 +6,11 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from . import LinearIntegrator, free_mask
 
@@ -53,6 +54,48 @@ class Langevin(LinearIntegrator):
     gamma: jax.Array
     k_B: jax.Array
     temperature: jax.Array
+
+    @classmethod
+    def Create(cls, *, gamma: float, k_B: float, temperature: float) -> Langevin:
+        """Create the integrator from plain Python values.
+
+        The three values become floating point arrays, as the other numeric
+        leaves of a :class:`~jaxdem.System`. An array works as well.
+
+        Parameters
+        ----------
+        gamma : float
+            Friction coefficient, in inverse time.
+        k_B : float
+            Boltzmann constant (1.0 for reduced units).
+        temperature : float
+            Target temperature.
+
+        Raises
+        ------
+        ValueError
+            If a value is negative or not finite. Such a value gives a noise
+            amplitude that is NaN, and with it NaN velocities. A traced value
+            is not checked.
+        """
+        values: dict[str, Any] = {
+            "gamma": gamma,
+            "k_B": k_B,
+            "temperature": temperature,
+        }
+        for name, value in values.items():
+            if isinstance(value, jax.core.Tracer):
+                continue
+            number = np.asarray(value, dtype=float)
+            if not bool(np.all(np.isfinite(number) & (number >= 0.0))):
+                raise ValueError(
+                    f"`{name}` must be finite and nonnegative. Got {value}."
+                )
+        return cls(
+            gamma=jnp.asarray(gamma, dtype=float),
+            k_B=jnp.asarray(k_B, dtype=float),
+            temperature=jnp.asarray(temperature, dtype=float),
+        )
 
     @staticmethod
     @jax.jit(inline=True)
