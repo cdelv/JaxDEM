@@ -166,6 +166,9 @@ def correlate(
     lags : array_like, optional
         Lags in steps. By default about ``per_decade`` lags per decade are
         chosen from those that the frames contain.
+    per_decade : int, optional
+        Number of default lags per decade, used when ``lags`` is not given.
+        Must be positive. Default 10.
     max_starts : int, optional
         Largest number of start frames per lag, spread evenly over the run.
     mask : array_like, optional

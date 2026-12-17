@@ -385,6 +385,8 @@ class System:
             The default minimizer takes a copy of ``dt`` as static configuration:
             see ``minimizer_kw`` for a traced ``dt`` and for systems that differ
             in ``dt``.
+        time : float, optional
+            The simulation time at the start. Default 0.
         linear_integrator_type : str or None, optional
             The registered type string for the :class:`jaxdem.integrators.LinearIntegrator`
             used to evolve translational degrees of freedom. ``None`` (or the
@@ -435,6 +437,11 @@ class System:
             Pre-built force manager instance. Cannot be combined with options
             in ``force_manager_kw``, nor with a bonded force model (the bonded
             force functions must already be part of the provided manager).
+        bonded_force_model : BondedForceModel, optional
+            Pre-built bonded force model instance. The method adds its force
+            functions to the force manager that it builds. Cannot be combined
+            with ``bonded_force_model_type``, with options in
+            ``bonded_force_model_kw``, nor with a pre-built ``force_manager``.
         linear_integrator_kw : Dict[str, Any] or None, optional
             Keyword arguments forwarded to the constructor of the selected
             `LinearIntegrator` type.

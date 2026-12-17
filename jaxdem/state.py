@@ -2807,9 +2807,34 @@ class State:
             Each spec is one vertex of the new facet.
             A scalar integer (or scalar array) spec is the index of an existing vertex.
             Any other spec is a position array of shape (dim,) for a new vertex.
+        vel, force, ang_vel, torque : ArrayLike or None, optional
+            Initial values of each new vertex. Default zero. A rigid body
+            gives its own values to its new vertices (see Notes).
+        q : Quaternion or ArrayLike or None, optional
+            Used only when each vertex is new, as in :meth:`add_facet`.
+        thickness : float, optional
+            Radius of each new vertex sphere.
+        mass : ArrayLike or None, optional
+            Mass of each new vertex. The first value is used for all of
+            them. Default 1.
+        mat_id : ArrayLike or None, optional
+            Material ID of the new vertices. Default 0.
+        species_id : ArrayLike or None, optional
+            Species ID of the new vertices. It must equal the species ID of
+            the existing vertices, and ``None`` takes theirs.
+        fixed : ArrayLike or None, optional
+            Whether the new vertices are fixed in space. Default False.
+        rigid : bool, default True
+            Whether the new vertices join the rigid body of the existing
+            vertices. It must equal the rigidity of the existing vertices.
+        safety_factor : float, default 1.0
+            Factor that scales `_rad` to enlarge the broad-phase detection box.
 
         Notes
         -----
+        With no existing vertex in ``vertex_specs``, the call is
+        :meth:`add_facet` with the same options.
+
         With ``rigid=True``, each new vertex joins the rigid body of the
         existing vertices. The body keeps its mass, center of mass and inertia.
         Each new vertex adds a solid sphere of mass ``mass`` and radius

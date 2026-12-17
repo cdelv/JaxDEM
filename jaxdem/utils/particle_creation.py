@@ -296,6 +296,21 @@ def create_ga_state(
 
     Parameters
     ----------
+    N : int
+        Number of bodies.
+    nv : int
+        Number of surface asperities of each body. A solid core adds one
+        more sphere to each body.
+    dim : int
+        Spatial dimension, 2 or 3.
+    particle_radius : float
+        Outer radius of a body along its longest axis. The asperity centers
+        lie on the shape of radius ``particle_radius - asperity_radius`` (the
+        core radius), so an asperity of the mean radius reaches
+        ``particle_radius``.
+    asperity_radius : float
+        Mean radius of the asperities. Must be smaller than
+        ``particle_radius``.
     particle_type : {"clump", "dp"}
         "clump" produces rigid bodies with a computed COM / principal-axis
         orientation / inertia. "dp" produces deformable particles whose
@@ -311,6 +326,10 @@ def create_ga_state(
         geometry. A phantom core therefore carries solid-core mass properties;
         it does not represent an empty interior. Recomputing properties from
         the returned phantom state would integrate the asperities alone.
+    aspect_ratio : float or sequence of float, optional
+        Axis lengths of the shape, one for each dimension, scaled so that the
+        longest is 1. ``None`` (default) or one number leaves the shape of the
+        mesh as it is.
     particle_mass : float
         Prescribed total mass of each body's material union, including the
         core when ``core_type`` is ``"solid"`` or ``"phantom"``.
@@ -320,6 +339,10 @@ def create_ga_state(
         boundary or volume quadrature according to overlap density, including
         simultaneous triple and higher-order overlaps. Check convergence of
         volume, COM, and world-frame inertia at increasing budgets.
+    seed : int, optional
+        Seed of the stochastic meshes and of the asperity radii. ``None``
+        (default) draws a seed from the global NumPy generator, so two calls
+        give different bodies.
     mesh_type : {"thomson", "icosphere", "fibonacci", "torus", "helix", "arclength", "faceted"}
         How the function generates asperity positions on the unit shape.
 
