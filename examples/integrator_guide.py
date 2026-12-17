@@ -16,13 +16,16 @@ minimizer for driving the system to a potential-energy minimum.
 # Each call to :py:meth:`~jaxdem.system.System.step` executes:
 #
 # 1. ``user_pre_step_actions`` — optional user callbacks (e.g. advancing shear strain)
-# 2. :py:meth:`LinearIntegrator.step_before_force <jaxdem.integrators.Integrator.step_before_force>`
-#    and :py:meth:`RotationIntegrator.step_before_force <jaxdem.integrators.Integrator.step_before_force>`
-# 3. :py:meth:`~jaxdem.domains.Domain.apply` — boundary enforcement (e.g. wall reflections)
-# 4. *Collider + bonded forces + force manager* — compute forces and torques
-# 5. :py:meth:`RotationIntegrator.step_after_force <jaxdem.integrators.Integrator.step_after_force>`
+# 2. :py:meth:`~jaxdem.domains.Domain.apply` — boundary enforcement (e.g. wall reflections)
+# 3. :py:meth:`LinearIntegrator.step_before_force <jaxdem.integrators.Integrator.step_before_force>`
+#    then :py:meth:`RotationIntegrator.step_before_force <jaxdem.integrators.Integrator.step_before_force>`
+# 4. ``bonded_force_model.update_reference_state`` — only with a bonded force
+#    model (e.g. the plastic flow of its reference shape)
+# 5. *Collider, then force manager* — compute forces and torques (the force
+#    manager adds bonded forces, custom force functions, external loads, and gravity)
+# 6. :py:meth:`RotationIntegrator.step_after_force <jaxdem.integrators.Integrator.step_after_force>`
 #    then :py:meth:`LinearIntegrator.step_after_force <jaxdem.integrators.Integrator.step_after_force>`
-# 6. ``bonded_force_model.update_reference_state`` and ``user_post_step_actions``
+# 7. ``user_post_step_actions`` — optional user callbacks
 #
 # Rotation finishes before linear ``step_after_force`` so thermostats can
 # measure both translational and rotational velocities.
