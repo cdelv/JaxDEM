@@ -13,13 +13,13 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..system import System
 
 
-def verlet_collision_fraction(
+def verlet_collision(
     v_end: jax.Array,
     acc: jax.Array,
     delta: jax.Array,
     wall_sign: jax.Array,
     dt: jax.Array,
-) -> jax.Array:
+) -> tuple[jax.Array, jax.Array]:
     r"""Solve the Verlet-consistent time-of-collision fraction :math:`\alpha`.
 
     Under Velocity Verlet, the end-of-step velocity :math:`v` and acceleration
@@ -64,13 +64,23 @@ def verlet_collision_fraction(
 
     Returns
     -------
-    jax.Array
-        The collision time fraction :math:`\alpha`, clipped to ``[0, 1]``.
+    tuple[jax.Array, jax.Array]
+        The collision time fraction :math:`\alpha`, clipped to ``[0, 1]``,
+        and a mask that is true where the velocity at that time points into
+        the wall.
 
     Notes
     -----
     The velocity at the moment of collision then follows (also
     Verlet-consistently) as ``v_col = v_end + (alpha - 1) * dt * acc``.
+
+    The path of a step can stay past the wall from its start to its end. It
+    then has no collision time in the step, and :math:`\alpha` is its turning
+    point, where the velocity along the wall normal is zero. The sign of that
+    computed zero is round-off. For such a path the mask takes the velocity
+    at the start of the step: a contact that moves into the wall then gets
+    :math:`\alpha = 0`, and a contact that moves away from the wall then is
+    not a collision in this step.
     """
     v_0 = v_end - dt * acc
     v_mid = v_end - 0.5 * dt * acc
@@ -91,6 +101,7 @@ def verlet_collision_fraction(
     A_pos, B_pos, d_wall_pos = A_pos / scale, B_pos / scale, d_wall_pos / scale
 
     disc = B_pos * B_pos + 4.0 * A_pos * d_wall_pos
+    crosses = disc >= 0.0
     disc = jnp.maximum(0.0, disc)
     # Double-where: sqrt must never see 0, even in the untaken branch,
     # otherwise reverse-mode gradients at disc=0 are NaN.
@@ -102,7 +113,20 @@ def verlet_collision_fraction(
         2.0 * d_wall_pos / jnp.where(B_pos - sqrt_disc != 0.0, B_pos - sqrt_disc, -1.0),
         (-B_pos - sqrt_disc) / jnp.where(A_pos != 0.0, 2.0 * A_pos, 1.0),
     )
-    return jnp.clip(alpha_stable, 0.0, 1.0)
+    alpha = jnp.clip(alpha_stable, 0.0, 1.0)
+    v_col = jnp.where(crosses, v_end + (alpha - 1.0) * dt * acc, v_0)
+    return alpha, v_col * wall_sign < 0.0
+
+
+def verlet_collision_fraction(
+    v_end: jax.Array,
+    acc: jax.Array,
+    delta: jax.Array,
+    wall_sign: jax.Array,
+    dt: jax.Array,
+) -> jax.Array:
+    r"""The collision time fraction :math:`\alpha` of :func:`verlet_collision`."""
+    return verlet_collision(v_end, acc, delta, wall_sign, dt)[0]
 
 
 def end_velocity(vel: jax.Array, acc: jax.Array, system: System) -> jax.Array:
@@ -119,4 +143,4 @@ def end_velocity(vel: jax.Array, acc: jax.Array, system: System) -> jax.Array:
     return vel
 
 
-__all__ = ["verlet_collision_fraction"]
+__all__ = ["verlet_collision", "verlet_collision_fraction"]

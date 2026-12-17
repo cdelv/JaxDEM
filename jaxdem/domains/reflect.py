@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Self, cast
 from ..utils.linalg import cross, cross_3X3D_1X2D
 from ..utils.quaternion import Quaternion
 from . import Domain, SearchGeometry
-from ._toc import end_velocity, verlet_collision_fraction
+from ._toc import end_velocity, verlet_collision
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..state import State
@@ -129,9 +129,12 @@ class ReflectDomain(Domain):
         those spheres, and the collision time is the earliest of theirs. An
         impulse for each sphere alone is too weak, because their torques
         cancel. An impulse for the deepest sphere only lets the other spheres
-        go deeper while they wait. A sphere that moves away from the wall gets
-        no impulse. If a body is past the two opposite walls of one axis, the
-        wall with the deeper sphere acts in that step.
+        go deeper while they wait. A sphere that moves away from the wall at
+        its collision time gets no impulse. A sphere that stays past the wall
+        for the whole step has no collision time in it, and the start of the
+        step counts: the sphere takes part if it moves toward the wall then.
+        If a body is past the two opposite walls of one axis, the wall with
+        the deeper sphere acts in that step.
 
         **Several Walls in One Step**
 
@@ -143,7 +146,7 @@ class ReflectDomain(Domain):
         **Verlet Time-of-Collision Correction**
 
         The shared Verlet-consistent solver
-        :func:`jaxdem.domains._toc.verlet_collision_fraction` (also used by
+        :func:`jaxdem.domains._toc.verlet_collision` (also used by
         :class:`ReflectSphereDomain <jaxdem.domains.reflect_sphere.ReflectSphereDomain>`) computes the collision time fraction
         :math:`\alpha \in [0, 1]` per clump and per wall axis at the contact
         point. Before the impulse, the method reconstructs the contact-point velocity and
@@ -364,16 +367,13 @@ class ReflectDomain(Domain):
             # other members go deeper each step while they wait, and a body
             # that rocks on an elastic floor sinks through it.
             own_sign = (over_lo > 0).astype(float) - (over_hi > 0).astype(float)
-            alpha = verlet_collision_fraction(
+            alpha, closes = verlet_collision(
                 v_contact_step,
                 acc_contact,
                 jnp.maximum(over_lo, over_hi),
                 own_sign,
                 system.dt,
             )
-            closes = (
-                v_contact_step + (alpha - 1.0) * system.dt * acc_contact
-            ) * own_sign < 0.0
             close_lo = jnp.where(closes, over_lo, 0.0)
             close_hi = jnp.where(closes, over_hi, 0.0)
             if is_clumped:

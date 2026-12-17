@@ -12,7 +12,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Self, cast
 
 from . import Domain, SearchGeometry
-from ._toc import end_velocity, verlet_collision_fraction
+from ._toc import end_velocity, verlet_collision
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..state import State
@@ -168,13 +168,13 @@ class ReflectSphereDomain(Domain):
         delta = over_lo + over_hi
 
         vel_end = end_velocity(state.vel, acc, system)
-        alpha = verlet_collision_fraction(vel_end, acc, delta, wall_sign, system.dt)
+        alpha, closing_mask = verlet_collision(
+            vel_end, acc, delta, wall_sign, system.dt
+        )
         alpha = jnp.where(wall_sign != 0.0, alpha, 1.0)
 
         dt_remaining = (1.0 - alpha) * system.dt
         v_col = vel_end - dt_remaining * acc
-
-        closing_mask = (v_col * wall_sign) < 0.0
 
         dv = -(1.0 + e) * v_col * closing_mask
         dv_flat = jnp.where(state.fixed[:, None], 0.0, dv)
