@@ -123,8 +123,12 @@ class VTKBaseWriter(Factory, ABC):
     ) -> None:
         """Write information from a simulation snapshot to a VTK PolyData file.
 
-        Concrete writers implement this method. The caller converts all JAX
-        arrays to NumPy arrays before it calls `write`.
+        Concrete writers implement this method.
+        :class:`VTKWriter <jaxdem.writers.vtk_writer.VTKWriter>` converts all
+        JAX arrays to NumPy arrays before it calls `write`. The writers of
+        JaxDEM also accept JAX arrays in a direct call, with a `state` and a
+        `system` that have no leading axes. A direct call writes the positions
+        as they are: only ``VTKWriter`` wraps them into the domain first.
 
         Parameters
         ----------

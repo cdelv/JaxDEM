@@ -52,6 +52,9 @@ def _write_sphere_points(
             continue
 
         arr = getattr(state, name)
+        if isinstance(arr, jax.Array):
+            # A direct call of ``write`` can pass a State of JAX arrays.
+            arr = np.asarray(arr)
         if (
             isinstance(arr, np.ndarray)
             and arr.ndim >= 1

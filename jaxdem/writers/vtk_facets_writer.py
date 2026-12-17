@@ -249,6 +249,9 @@ class VTKFacetsWriter(VTKBaseWriter):
                     continue
 
                 arr = getattr(state, name)
+                if isinstance(arr, jax.Array):
+                    # A direct call of ``write`` can pass a State of JAX arrays.
+                    arr = np.asarray(arr)
                 if (
                     isinstance(arr, np.ndarray)
                     and arr.ndim >= 1
@@ -280,6 +283,8 @@ class VTKFacetsWriter(VTKBaseWriter):
             if hasattr(state, "q"):
                 for comp in ("xyz", "w"):
                     arr = getattr(state.q, comp)
+                    if isinstance(arr, jax.Array):
+                        arr = np.asarray(arr)
                     if isinstance(arr, np.ndarray) and arr.shape[0] == n_total:
                         f_arr = arr[source_nodes]
                         mapped_arr = f_arr[point_source_idx]
