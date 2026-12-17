@@ -687,9 +687,14 @@ class BaseCheckpointManager:
             )
 
     def _init_loader_manager(self) -> None:
-        """Build a read-only checkpoint manager. Shared by the loaders."""
+        """Build a checkpoint manager that only reads. Shared by the loaders.
+
+        A loader does not create ``directory``. A directory that does not exist
+        has no checkpoint: ``latest_step()`` is ``None`` and ``load()`` raises
+        ``FileNotFoundError``.
+        """
         self.directory = Path(self.directory).resolve()
-        options = ocp.CheckpointManagerOptions()
+        options = ocp.CheckpointManagerOptions(create=False)
         registry = ocp.DefaultCheckpointHandlerRegistry()
         for item, args in _ITEM_ARGS.items():
             registry.add(item, args)
