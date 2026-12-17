@@ -233,10 +233,13 @@ class LangevinNPT(Langevin):
         kT = npt.k_B * npt.temperature
         system.key, noise_key = jax.random.split(system.key)
         noise = jax.random.normal(noise_key, dtype=state.pos_c.dtype)
-        strain = (
-            -rate * (npt.pressure - pressure) * dt
-            + jnp.sqrt(2.0 * kT * rate * dt / volume) * noise
-        )
+        # Double-where: at temperature 0 the variance is exactly zero, and the
+        # derivative of sqrt there is infinite. Without it each gradient
+        # through the noise amplitude is NaN at a finite value.
+        variance = 2.0 * kT * rate * dt / volume
+        zero = variance == 0.0
+        amplitude = jnp.where(zero, 0.0, jnp.sqrt(jnp.where(zero, 1.0, variance)))
+        strain = -rate * (npt.pressure - pressure) * dt + amplitude * noise
         scale = jnp.exp(strain / dim)
 
         state, system = system.domain.resize(state, system, box * scale, groups)

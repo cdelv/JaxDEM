@@ -97,7 +97,12 @@ class Langevin(LinearIntegrator):
         state.pos_c += (dt / 2) * state.vel
 
         c1 = jnp.exp(-gamma * dt)
-        c2 = jnp.sqrt(kT / state.mass * -jnp.expm1(-2.0 * gamma * dt))[..., None]
+        # Double-where: at temperature 0 or friction 0 the variance is exactly
+        # zero, and the derivative of sqrt there is infinite. Without it each
+        # gradient through the noise amplitude is NaN at a finite value.
+        variance = kT / state.mass * -jnp.expm1(-2.0 * gamma * dt)
+        zero = variance == 0.0
+        c2 = jnp.where(zero, 0.0, jnp.sqrt(jnp.where(zero, 1.0, variance)))[..., None]
         system.key, noise_key = jax.random.split(system.key)  # split
         body_noise = jax.random.normal(
             noise_key, shape=state.vel.shape, dtype=state.vel.dtype
