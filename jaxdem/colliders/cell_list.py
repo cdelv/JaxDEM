@@ -1082,7 +1082,9 @@ class _CellListBase(Collider):
         cell_size = jnp.asarray(cell_size, dtype=float)
         if cell_size.ndim != 0 or (
             not isinstance(cell_size, jax.core.Tracer)
-            and not bool(jnp.isfinite(cell_size) & (cell_size > 0))
+            # float() reads the value: inside jax.jit a jax.numpy test of a
+            # concrete array (a cell size from the closure) is traced.
+            and not 0 < float(cell_size) < float("inf")
         ):
             raise ValueError("cell_size must be a finite positive scalar")
 
@@ -1102,7 +1104,7 @@ class _CellListBase(Collider):
                         "when called while tracing."
                     )
                 sr_val = float(sr_arr)
-                if not bool(jnp.isfinite(sr_arr)) or sr_val != int(sr_val):
+                if not sr_val.is_integer():
                     raise ValueError("search_range must be a positive integer")
                 search_range_int = int(sr_val)
             if search_range_int < 1:
