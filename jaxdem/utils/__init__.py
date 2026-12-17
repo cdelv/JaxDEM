@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from importlib import import_module
+from importlib.util import find_spec
 from typing import Any
 
 from .angles import angle, angle_x, signed_angle, signed_angle_x
@@ -93,6 +94,15 @@ from .thermal import (
     set_temperature,
 )
 
+
+def _installed(package: str) -> bool:
+    """Whether ``package`` can be imported. It is not imported."""
+    try:
+        return find_spec(package) is not None
+    except (ImportError, ValueError):
+        return False
+
+
 __all__ = [
     "advance_action",
     "CandidateStatistics",
@@ -155,11 +165,6 @@ __all__ = [
     "jam_bisection",
     "lidar_2d",
     "lidar_3d",
-    "load",
-    "load_legacy_dp",
-    "load_legacy_simulation",
-    "load_legacy_state",
-    "load_legacy_system",
     "measure_neighbor_candidates",
     "non_bonded_hessian",
     "norm",
@@ -168,7 +173,6 @@ __all__ = [
     "quasistatic_compress_to_packing_fraction",
     "randomize_orientations",
     "remove_rattlers",
-    "save",
     "scale_to_packing_fraction",
     "scale_to_temperature",
     "set_temperature",
@@ -210,5 +214,14 @@ def __getattr__(name: str) -> Any:
     return value
 
 
+# The lazy names are public only where ``h5py`` is installed. A star import,
+# ``help`` and ``inspect.getmembers`` read each name of ``__all__`` and of
+# ``dir()``, and must keep working on an installation without the ``io`` extra.
+_HAS_H5PY = _installed("h5py")
+if _HAS_H5PY:
+    __all__ += sorted(set(_LAZY) - {"h5", "load_legacy"})
+
+
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__) | set(_LAZY))
+    lazy = set(_LAZY) if _HAS_H5PY else set()
+    return sorted(set(globals()) | set(__all__) | lazy)
