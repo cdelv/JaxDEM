@@ -467,6 +467,9 @@ def _read_dataclass_merge(
     if is_state and "_rad" in missing and "rad" in field_names:
         object.__setattr__(obj, "_rad", jnp.copy(obj.rad))
 
+    if is_state and not obj.is_valid:
+        raise RuntimeError("HDF5 State is not valid: " + obj._shape_report())
+
     return obj
 
 
