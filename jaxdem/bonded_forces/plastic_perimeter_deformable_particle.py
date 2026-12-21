@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import ArrayLike
 
 import dataclasses
@@ -139,8 +140,11 @@ class PlasticPerimeterDeformableParticleModel(DeformableParticleModel):
             assert base.edges is not None
 
             if edges_id is not None:
-                edges_id_arr = jnp.asarray(edges_id, dtype=int)
-                _, edges_id_arr = jnp.unique(edges_id_arr, return_inverse=True)
+                # NumPy makes the labels 0 to K-1 and counts them: inside
+                # jax.jit a jax.numpy result is traced.
+                host_id = np.asarray(edges_id, dtype=int)
+                host_id = np.unique(host_id, return_inverse=True)[1]
+                edges_id_arr = jnp.asarray(host_id, dtype=int)
             else:
                 edges_id_arr = jnp.zeros(base.edges.shape[0], dtype=int)
 
@@ -155,7 +159,7 @@ class PlasticPerimeterDeformableParticleModel(DeformableParticleModel):
                 # One body. No value is read, so that jax.jit can build it.
                 num_bodies = 1
             else:
-                num_bodies = int(jnp.max(edges_id_arr)) + 1
+                num_bodies = int(host_id.max()) + 1
             tau_s_arr = _broadcast_tau_s(tau_s, (num_bodies,))
 
         return dataclasses.replace(base, edges_id=edges_id_arr, tau_s=tau_s_arr)

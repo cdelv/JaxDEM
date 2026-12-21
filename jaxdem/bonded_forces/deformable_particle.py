@@ -126,6 +126,8 @@ class DeformableParticleModel(BondedForceModel):
     """
     Array of body IDs for each boundary element. Shape: (M,).
     `elements_id[i] == k` means element `i` belongs to body `k`.
+    ``Create`` renumbers the IDs to 0 to K-1. IDs traced by ``jax.jit`` are
+    not renumbered: they must be 0 to K-1 already.
     """
 
     # --- Reference Configuration ---
@@ -230,8 +232,12 @@ class DeformableParticleModel(BondedForceModel):
             else None
         )
         if elements_id is not None:
+            if not isinstance(elements_id, jax.core.Tracer):
+                # NumPy makes the labels 0 to K-1: inside jax.jit a jax.numpy
+                # result is traced. Traced labels are used as they are.
+                host_id = np.asarray(elements_id, dtype=int)
+                elements_id = np.unique(host_id, return_inverse=True)[1]
             elements_id = jnp.asarray(elements_id, dtype=int)
-            _, elements_id = jnp.unique(elements_id, return_inverse=True)
         initial_body_contents = (
             jnp.asarray(initial_body_contents, dtype=float)
             if initial_body_contents is not None
@@ -302,7 +308,7 @@ class DeformableParticleModel(BondedForceModel):
                             f"Content elasticity coefficient (ec) has shape {ec.shape}, but should have shape (..., 1) if elements_id is not provided."
                         )
                     elements_id = jnp.zeros(elements.shape[0], dtype=int)
-                elements_id_arr = cast(jax.Array, elements_id)
+                elements_id_arr = elements_id
                 if elements_id_arr.shape != elements.shape[:-1]:
                     raise ValueError(
                         f"elements_id.shape={elements_id_arr.shape} does not match elements.shape[:-1]={elements.shape[:-1]}. elements.shape={elements.shape}."
