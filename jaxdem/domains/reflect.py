@@ -479,8 +479,13 @@ class ReflectDomain(Domain):
                 q_new = Quaternion.unit(Quaternion.from_small_rotvec(theta) @ q)
                 if state.dim == 3:
                     momentum = q.rotate(q, state.inertia * q.rotate_back(q, ang_vel))
-                    ang_vel = q_new.rotate(
-                        q_new, inv_inertia * q_new.rotate_back(q_new, momentum)
+                    # A body with no turn keeps its angular velocity bit for bit.
+                    ang_vel = jnp.where(
+                        jnp.any(theta != 0.0, axis=-1, keepdims=True),
+                        q_new.rotate(
+                            q_new, inv_inertia * q_new.rotate_back(q_new, momentum)
+                        ),
+                        ang_vel,
                     )
                 return q_new, ang_vel
 
