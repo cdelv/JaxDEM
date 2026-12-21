@@ -103,7 +103,8 @@ class VTKWriter(BaseAsyncWriter):
     (``clean=False``) keeps the earlier frames in the collection up to the
     first step count that it saves. A run that continues adds its frames; a
     run that starts again at an earlier step count replaces the frames from
-    that step count on.
+    that step count on. The files of the later frames of the earlier run stay
+    in the directory, and the collection does not list them.
     """
 
     writers: list[str] = field(default_factory=list)
