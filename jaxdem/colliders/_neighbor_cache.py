@@ -50,6 +50,9 @@ _ROW_BATCH_SIZE = {2: _DEFAULT_ROW_BATCH_SIZE, 3: _DEFAULT_ROW_BATCH_SIZE}
 _FIXED_PAIR_BATCH_SIZE = 262_144
 _HISTORY_PAIR_BATCH_SIZE = 32_768
 _HISTORY_PREFIX_SIZE = 4_096
+# Below this many batched neighbor ids and history values, a copy of the pools
+# costs less than the host reads of one loop for each rebuild branch.
+_IN_PLACE_POOL_SIZE = 2**22
 
 
 @custom_vmap
@@ -1867,13 +1870,17 @@ def _rebuild_selected_vmap(
     facet_id: Any,
 ) -> Any:
     needs_b, state_b, sys_b, cut_b, met_b, fid_b = in_batched
-    col = system.collider
-    col_b = sys_b.collider
-    payload = (state, system, cutoff, metric, facet_id)
+    # The loops below carry the collider, so every leaf needs the batch axis.
+    col = jax.tree.map(
+        lambda x, b: x if b else jnp.broadcast_to(x, (axis_size,) + x.shape),
+        system.collider,
+        sys_b.collider,
+    )
+    sys_b = replace(sys_b, collider=jax.tree.map(lambda _: True, sys_b.collider))
     payload_b = (state_b, sys_b, cut_b, met_b, fid_b)
     axes = jax.tree.map(lambda b: 0 if b else None, payload_b)
 
-    def run_all(_: Any) -> Any:
+    def run_all(cur: Any) -> Any:
         def one(nb: Any, *p: Any) -> Any:
             return jax.lax.cond(
                 nb,
@@ -1884,44 +1891,59 @@ def _rebuild_selected_vmap(
 
         return jax.vmap(
             one, in_axes=(0 if needs_b else None, *axes), axis_size=axis_size
-        )(needs_build, *payload)
-
-    # Rebuild only the dirty replicas even for small batches: selecting whole
-    # pools after rebuilding every replica cost 27% of B=6 step time.
-    if not needs_b or axis_size < 2:
-        out = run_all(None)
-        return out, jax.tree.map(lambda _: True, out)
+        )(needs_build, state, replace(system, collider=cur), cutoff, metric, facet_id)
 
     n_dirty = jnp.sum(needs_build, dtype=int)
-    ks = tuple(k for k in (1, 4, 16) if k < axis_size)
 
-    def run_subbatch(k: int, _: Any) -> Any:
+    def run_subbatch(k: int, cur: Any) -> Any:
         ranks = jnp.cumsum(needs_build, dtype=int) - 1
         dirty_idx = (
             jnp.zeros((k,), dtype=int)
             .at[jnp.where(needs_build, ranks, k)]
             .set(jnp.arange(axis_size), mode="drop")
         )
+        payload = (state, replace(system, collider=cur), cutoff, metric, facet_id)
         gathered = jax.tree.map(
             lambda x, b: x[dirty_idx] if b else x, payload, payload_b
         )
         rebuilt_k = jax.vmap(_build_one_cache, in_axes=axes, axis_size=k)(*gathered)
-        w_idx = jnp.where(jnp.arange(k) < n_dirty, dirty_idx, axis_size)
-
-        def scatter_leaf(old_v: Any, old_is_b: bool, new_v: Any) -> Any:
-            base = (
-                old_v
-                if old_is_b
-                else jnp.broadcast_to(old_v, (axis_size,) + old_v.shape)
+        if k == 1:
+            # The one index is in bounds. A scatter would first read the old
+            # slot back to drop an out-of-bounds write.
+            return jax.tree.map(
+                lambda old, new: jax.lax.dynamic_update_slice_in_dim(
+                    old, new, dirty_idx[0], 0
+                ),
+                cur,
+                rebuilt_k,
             )
-            return base.at[w_idx].set(new_v, mode="drop")
+        w_idx = jnp.where(jnp.arange(k) < n_dirty, dirty_idx, axis_size)
+        return jax.tree.map(
+            lambda old, new: old.at[w_idx].set(new, mode="drop"), cur, rebuilt_k
+        )
 
-        return jax.tree.map(scatter_leaf, col, col_b, rebuilt_k)
-
+    # Rebuild only the dirty replicas even for small batches: selecting whole
+    # pools after rebuilding every replica cost 27% of B=6 step time.
+    ks = tuple(k for k in (1, 4, 16) if needs_b and k < axis_size)
     branch_idx = sum((n_dirty > k).astype(int) for k in ks)
     branches = tuple(partial(run_subbatch, k) for k in ks) + (run_all,)
-    out = jax.lax.switch(branch_idx, branches, None)
-    return out, jax.tree.map(lambda _: True, out)
+    if col.neighbor_list.size + col.history.size < _IN_PLACE_POOL_SIZE:
+        col = jax.lax.cond(
+            n_dirty > 0,
+            lambda cur: jax.lax.switch(branch_idx, branches, cur),
+            lambda cur: cur,
+            col,
+        )
+    else:
+        # One 0-or-1-iteration loop for each branch: XLA updates the pools of a
+        # loop carry in place, but a conditional copies them.
+        for index, rebuild in enumerate(branches):
+            col = jax.lax.while_loop(
+                lambda carry: carry[0],
+                lambda carry: (jnp.asarray(False), rebuild(carry[1])),
+                ((n_dirty > 0) & (branch_idx == index), col),
+            )[1]
+    return col, jax.tree.map(lambda _: True, col)
 
 
 def _skin_left(col: Any, cutoff: Any) -> Any:
@@ -2164,14 +2186,14 @@ def _check_and_rebuild_body(
     def maybe_rebuild(cur_col: Any) -> Any:
         needs_build = chk.needs_rebuild(system.domain, cur_col)
         if use_subbatch:
-            sys_c = replace(system, collider=cur_col)
-            return jax.lax.cond(
-                _shared_any(needs_build),
-                lambda _: _rebuild_selected(
-                    needs_build, state, sys_c, chk.cutoff, chk.metric, chk.facet_id
-                ),
-                lambda _: cur_col,
-                None,
+            # No cond around it: a conditional copies the pools it passes on.
+            return _rebuild_selected(
+                needs_build,
+                state,
+                replace(system, collider=cur_col),
+                chk.cutoff,
+                chk.metric,
+                chk.facet_id,
             )
         return jax.lax.cond(
             _shared_any(needs_build),

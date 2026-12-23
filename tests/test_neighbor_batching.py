@@ -272,3 +272,29 @@ def test_within_skin_geometry_batch_skips_neighbor_search(domain, monkeypatch):
         jax.tree.leaves(systems.collider), jax.tree.leaves(actual.collider), strict=True
     ):
         np.testing.assert_array_equal(after, before)
+
+
+@pytest.mark.parametrize("in_place", [False, True])
+def test_batched_rebuild_of_some_replicas(in_place, monkeypatch):
+    """One, a few and all dirty replicas, with small and with large pools."""
+    from jaxdem.colliders import _neighbor_cache
+
+    if in_place:  # the branch that large pools take
+        monkeypatch.setattr(_neighbor_cache, "_IN_PLACE_POOL_SIZE", 0)
+    state, system = jd.System.initialize(*case(backend="naive", force=Remember()))
+    check = jax.jit(jax.vmap(_neighbor_cache.check_and_rebuild))
+    for dirty in (1, 3, 6):
+        pairs = [
+            (
+                replace(state, pos_c=state.pos_c + 0.001 * i),
+                replace(
+                    system,
+                    collider=replace(
+                        system.collider, invalidated=jnp.asarray(i < dirty)
+                    ),
+                ),
+            )
+            for i in range(6)
+        ]
+        expected = [_neighbor_cache.check_and_rebuild(s, y) for s, y in pairs]
+        assert_tree_close(check(*stack(pairs)), jd.System.stack(expected))
