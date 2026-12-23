@@ -346,7 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument(
         "--pallas",
-        help="Override Pallas Triton GPU kernels: on or off (default: auto).",
+        help="Override Pallas GPU kernels: on or off (default: auto).",
     )
     p_run.add_argument("--x64", action="store_true", help="Enable float64 precision.")
     p_run.add_argument(
@@ -450,7 +450,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_scl.add_argument(
         "--pallas",
-        help="Pallas Triton GPU kernels: on, off, or on,off to compare both curves (default: auto).",
+        help="Pallas GPU kernels: on, off, or on,off to compare both curves (default: auto).",
     )
     p_scl.add_argument(
         "--profile",

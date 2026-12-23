@@ -237,7 +237,7 @@ def _round_sig(val: float, sig: int = 4) -> float:
 
 
 def pallas_context(enabled: bool | None) -> Any:
-    """Context manager to override Pallas Triton kernels at runtime when supported."""
+    """Context manager to override Pallas GPU kernels at runtime when supported."""
     if enabled is None:
         return nullcontext()
     try:
@@ -249,7 +249,7 @@ def pallas_context(enabled: bool | None) -> Any:
 
 
 def current_pallas_enabled() -> bool:
-    """Return True if Pallas Triton GPU kernels are currently active."""
+    """Return True if Pallas GPU kernels are currently active."""
     try:
         from jaxdem.colliders._pallas import is_pallas_enabled
 

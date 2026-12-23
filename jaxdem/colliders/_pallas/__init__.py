@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Part of the JaxDEM project - https://github.com/cdelv/JaxDEM
-"""Optional Pallas Triton GPU kernels for variable-length collider traversals.
+"""GPU kernels for variable-length collider traversals, built on Mosaic GPU.
 
-All kernels dispatch through ``jax.lax.platform_dependent`` so CUDA and ROCm
-GPUs execute fused variable-length Triton kernels—compiling *any* ``ForceModel``
-directly from its JAX ``force`` jaxpr—while CPU, TPU, Metal, unsupported
-primitives, and automatic differentiation seamlessly fall back to Pure-JAX.
+Mosaic GPU is the GPU backend of JAX Pallas. Each kernel is a plain JAX
+function for one particle, and :mod:`.mosaic` compiles it, with *any*
+``ForceModel`` and ``Domain`` that it calls. CUDA GPUs run the kernels.
+CPU, TPU, ROCm, Metal, unsupported primitives, and automatic differentiation
+use the Pure-JAX path.
 
 Control activation via :func:`set_pallas_enabled`, :func:`pallas_enabled`, or
 the ``JAXDEM_DISABLE_PALLAS=1`` environment variable.
@@ -25,12 +26,9 @@ from .csr import (
     pallas_csr_forces,
     pallas_remap_csr_history,
 )
-from .triton_jaxpr import compile_displacement_spec, compile_force_spec
 
 __all__ = [
     "can_use_pallas_csr_forces",
-    "compile_displacement_spec",
-    "compile_force_spec",
     "extract_grid_topology",
     "has_manual_axes",
     "is_pallas_enabled",

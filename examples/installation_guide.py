@@ -4,7 +4,7 @@ r"""Installation and Setup
 --------------------------
 
 Install JaxDEM from PyPI, GitHub, or a local checkout. Python 3.12+ and
-JAX 0.8.1+ are required. The core install includes dynamics, analysis, and
+JAX 0.9.1+ are required. The core install includes dynamics, analysis, and
 energy minimization; optional extras add:
 
 * ``[io]`` — VTK, HDF5, and Orbax checkpointing
@@ -93,28 +93,48 @@ Select hardware support (CPU, CUDA, TPU) through JAX's own extras.
 # GPU Acceleration with Pallas
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #
-# On CUDA (and supported ROCm) GPU backends, JaxDEM automatically accelerates
-# spatial colliders and pair force laws using fused Pallas Triton kernels
-# dispatched via ``jax.lax.platform_dependent``. The kernels are compiled from
-# the JAX code of the force law and of the domain, so a custom force law or a
-# custom domain gets a kernel too. All other cases—CPU, TPU, and Metal
-# backends, a law or a domain with an operation that the kernel compiler does
-# not support, ``shard_map`` sharding, and automatic differentiation—
-# automatically fall back to the Pure-JAX implementation with no code changes
-# required.
+# On a CUDA GPU, JaxDEM runs these parts of a step as GPU kernels written with
+# Mosaic GPU, the GPU backend of JAX Pallas:
 #
-# To disable Pallas kernels and force the Pure-JAX path on a GPU backend, set
-# the ``JAXDEM_DISABLE_PALLAS=1`` environment variable before running Python,
-# or toggle them at runtime from Python:
+# * the pair forces of the cell lists and of the neighbor lists,
+# * the build of the neighbor list,
+# * the remap of the contact history after a rebuild.
+#
+# You need JAX with CUDA and nothing more, and you do not change your code.
+# JaxDEM compiles each kernel from the JAX code of your force law and of your
+# domain when ``jax.jit`` traces the step, so a custom force law or a custom
+# domain gets a kernel too. The kernels work under ``jax.vmap``.
+#
+# The pure JAX implementation runs instead, with results that agree to rounding:
+#
+# * on CPU, TPU, ROCm and Metal backends,
+# * for the derivative passes of automatic differentiation, and under
+#   ``shard_map`` sharding,
+# * for a force law or a domain with an operation that has no kernel form, for
+#   example ``jnp.sort``, ``jnp.cumsum``, ``jnp.searchsorted``, ``jnp.interp``,
+#   ``float16`` or complex numbers, or an array of more than 64 values for one
+#   particle (to index a large table is fine).
+#
+# JaxDEM does not warn in the last case. To see whether your force law has a
+# kernel, compare the time of a step with the kernels on and off.
+#
+# To turn the kernels off, set the environment variable
+# ``JAXDEM_DISABLE_PALLAS=1`` before you start Python, or do it at run time:
 #
 # .. code-block:: python
 #
 #    import jaxdem as jdem
 #
-#    jdem.set_pallas_enabled(False)  # force Pure JAX (re-enable with True or None)
+#    jdem.set_pallas_enabled(False)  # force pure JAX (re-enable with True or None)
 #
 #    with jdem.pallas_enabled(False):
-#        ...  # temporarily run Pure JAX inside this block
+#        ...  # run pure JAX inside this block only
+#
+# .. note::
+#
+#    Mosaic GPU is an experimental part of JAX. After you upgrade JAX, check that
+#    ``jaxdem.is_pallas_enabled()`` is still ``True`` on your GPU and that no
+#    ``No GPU kernel for ...`` warning appears.
 #
 # %%
 # Next Steps

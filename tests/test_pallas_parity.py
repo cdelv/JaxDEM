@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Part of the JaxDEM project - https://github.com/cdelv/JaxDEM
-"""Drift-prevention, activation, and numerical parity tests for Pallas Triton kernels."""
+"""Drift-prevention, activation, and numerical parity tests for the GPU kernels."""
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from dataclasses import dataclass, replace
 
 import jax
@@ -14,14 +17,13 @@ import pytest
 import jaxdem as jdem
 from jaxdem.colliders._pallas import (
     can_use_pallas_csr_forces,
-    compile_displacement_spec,
-    compile_force_spec,
     extract_grid_topology,
     is_pallas_enabled,
+    mosaic,
     pallas_enabled,
     set_pallas_enabled,
 )
-from jaxdem.colliders._pallas.refs import ArgPack
+from jaxdem.colliders._pallas.mosaic import gpu_map
 from jaxdem.domains import Domain, SearchGeometry
 from jaxdem.forces.cundall_strack import (
     CundallStrackForce,
@@ -188,8 +190,130 @@ def _assert_close_pair(a: jax.Array, b: jax.Array, name: str) -> None:
     )
 
 
-def test_schema_and_extractors_activate_for_all_builtins() -> None:
-    """Every built-in domain & force law must compile into Pallas specs (no silent fallback)."""
+def _spy_kernels(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """Record for each kernel name whether every build of it gave a GPU kernel."""
+    built: dict[str, bool] = {}
+
+    def spy(*args: object, name: str, **kwargs: object) -> object:
+        run = gpu_map(*args, name=name, **kwargs)  # type: ignore[arg-type]
+        built[name] = built.get(name, True) and run is not None
+        return run
+
+    monkeypatch.setattr(mosaic, "gpu_map", spy)
+    return built
+
+
+def test_gpu_map_matches_vmap() -> None:
+    """Each kind of rule in the compiler gives the value that ``jax.vmap`` gives."""
+    if not is_pallas_enabled():
+        pytest.skip("GPU kernels not active on this host")
+
+    n, k = 301, 6
+    rng = np.random.default_rng(0)
+    x = jnp.asarray(rng.uniform(0.1, 0.9, size=(n, 3)))
+    nbr = jnp.asarray(rng.integers(-1, n, size=(n, k)), dtype=int)
+    table = jnp.asarray(rng.uniform(size=(2, 2)))
+    flags = jnp.asarray(rng.integers(0, 2, size=n), dtype=bool)
+    wide = jnp.asarray(rng.uniform(size=256))
+    byte = jnp.asarray(rng.integers(0, 256, size=n), dtype=jnp.uint8)
+    none = jnp.zeros((n, 0))
+    weights = jnp.arange(3.0)
+
+    def particle(i: jax.Array, weights: jax.Array) -> tuple[jax.Array, jax.Array]:
+        a = x[i]
+        u, v = a[0], a[1]
+        elementwise = jnp.stack(
+            (
+                jnp.exp(u) + jnp.log(u) + jnp.log1p(u) + jnp.expm1(u),
+                jnp.sin(u) + jnp.cos(u) * jnp.tan(u) + jnp.arctan2(u, v),
+                jnp.tanh(u) + jnp.sinh(u) + jnp.cosh(u) + jnp.arcsin(u),
+                jax.scipy.special.erf(u) + jax.scipy.special.erfc(v),
+                jnp.sqrt(u) + jax.lax.rsqrt(u) + jnp.cbrt(u) + u**1.5 + u**3,
+                jnp.floor(3 * u) + jnp.ceil(3 * v) + jnp.round(5 * u) + jnp.sign(v - u),
+                jnp.minimum(u, v) - jnp.maximum(u, v) + jnp.clip(u, 0.3, 0.5),
+                jnp.where(flags[i] | (u > v), u, -v),
+                jnp.dot(a, jnp.cross(a, a[::-1])) + jnp.linalg.norm(a),
+                jnp.max(a) + jnp.min(a) + jnp.sum(a) + jnp.prod(a) + jnp.argmax(a),
+                jnp.eye(3)[i % 3] @ a + table[i % 2, (i // 3) % 2],
+                jnp.mod(7 * u, v) + jnp.fmod(-7 * u, v),
+                wide[byte[i]] + wide[i + n],  # a uint8 index, one past the end
+                jnp.where(i % 2 == 0, jnp.nan, 9 * u).astype(int) + none[i].sum(),
+                jax.nn.sigmoid(u) + weights.at[i % 3].add(u)[1],
+                a.at[i % 3].apply(jnp.exp)[1] + ((a > 0.5) @ (a > 0.3)),
+                jnp.argmax(a.at[1].set(jnp.where(i % 2 == 0, jnp.nan, v))),
+                (1000 * u).astype(jnp.int8) + (-9 * u).astype(jnp.uint8) * 1.0,
+            )
+        )
+
+        def neighbor(total: jax.Array, j: jax.Array) -> tuple[jax.Array, jax.Array]:
+            far = lambda t: t + jnp.sum((x[j] - a) ** 2)  # noqa: E731
+            add = jax.lax.cond(j >= 0, far, lambda t: t, total)
+            return add, add
+
+        total, steps = jax.lax.scan(neighbor, 0.0 * u, nbr[i])
+        halved = jax.lax.while_loop(lambda t: t > 0.05, lambda t: t / 2, u)
+        law = jax.lax.switch(i % 3, (jnp.sin, jnp.cos, jnp.exp), u)
+        for j in range(k):
+            elementwise = elementwise.at[j % 3].add(steps[j])
+        return elementwise, jnp.stack((total, halved, law))
+
+    def fill(
+        i: jax.Array, weights: jax.Array, first: jax.Array, second: jax.Array
+    ) -> tuple[jax.Array, ...]:
+        a, b = particle(i, weights)
+        return first.at[i].set(a), second.at[i].set(b)
+
+    want = jax.vmap(particle, in_axes=(0, None))(jnp.arange(n), weights)
+
+    @jax.jit
+    def run() -> tuple[jax.Array, ...]:
+        kernel = gpu_map(
+            fill,
+            n,
+            weights,
+            inout=(jnp.zeros_like(want[0]), jnp.zeros_like(want[1])),
+            name="test_rules",
+        )
+        assert kernel is not None
+        return kernel()
+
+    for got, expected in zip(run(), want, strict=True):
+        _assert_close_pair(got, expected, "gpu_map vs vmap")
+
+    # Two ``vmap`` levels, with a different argument mapped at each of them.
+    def product(i: jax.Array, a: jax.Array, b: jax.Array, out: jax.Array) -> tuple:
+        return (out.at[i].set(a[i] * b[i]),)
+
+    def launch(a: jax.Array, b: jax.Array) -> jax.Array:
+        kernel = gpu_map(
+            product, n, a, b, inout=(jnp.zeros_like(a),), name="test_nested"
+        )
+        assert kernel is not None
+        return kernel()[0]
+
+    a, b = x[:, :2].T, x.T
+    got = jax.jit(jax.vmap(jax.vmap(launch, in_axes=(0, None)), in_axes=(None, 0)))(
+        a, b
+    )
+    np.testing.assert_allclose(got, a[None] * b[:, None], rtol=1e-6)
+    empty = jax.jit(jax.vmap(launch, in_axes=(0, None)))(a[:0], b[0])
+    assert empty.shape == (0, n)
+
+
+def test_import_without_mosaic_gpu() -> None:
+    """An install without Mosaic GPU imports and runs the pure-JAX paths."""
+    code = (
+        "import sys; sys.modules['jax.experimental.mosaic.gpu'] = None; "
+        "import jaxdem; assert not jaxdem.is_pallas_enabled()"
+    )
+    env = {**os.environ, "XLA_PYTHON_CLIENT_PREALLOCATE": "false"}
+    subprocess.run([sys.executable, "-c", code], check=True, env=env)
+
+
+def test_schema_and_extractors_activate_for_all_builtins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every built-in domain & force law must give GPU kernels (no silent fallback)."""
     mat_table = _make_materials(2)
     for dim in (2, 3):
         st_dom = _make_state(dim, 16, 6.0, n_mat=1)
@@ -201,21 +325,34 @@ def test_schema_and_extractors_activate_for_all_builtins() -> None:
             "lees_edwards",
         ):
             dom = _make_domain(dom_kind, dim, 6.0)
-            sy_dom = jdem.System.create(
-                state_shape=st_dom.shape,
-                dt=1e-3,
-                domain=dom,
-                force_model=SpringForce(),
-                mat_table=mat_table,
-            )
             assert extract_grid_topology(dom, dim) is not None
-            assert (
-                compile_displacement_spec(sy_dom, dim, st_dom.pos.dtype, pack=ArgPack())
-                is not None
-            )
+            if not is_pallas_enabled():
+                continue
+            for col_type, extra_kw in (
+                ("CellList", {"cell_size": 1.3}),
+                ("NeighborList", {"cutoff": 1.3, "skin": 0.2}),
+            ):
+                built = _spy_kernels(monkeypatch)
+                sy_dom = jdem.System.create(
+                    state_shape=st_dom.shape,
+                    dt=1e-3,
+                    domain=dom,
+                    force_model=SpringForce(),
+                    mat_table=mat_table,
+                    collider_type=col_type,
+                    collider_kw={"state": st_dom, **extra_kw},
+                )
+                sy_dom.collider.compute_force(st_dom, sy_dom)
+                expected = (
+                    {"jaxdem_cell_forces"}
+                    if col_type == "CellList"
+                    else {"jaxdem_csr_forces"}
+                )
+                assert expected <= set(built), f"{dom_kind} {dim}D: {built}"
+                assert all(built.values()), f"{dom_kind} {dim}D: {built}"
 
         for label, law, n_sp in _builtin_force_models():
-            # Use N=100 (> _MAX_REG_ELEMS) with clumps=True (only_spheres=False)
+            # Use N=100 (> the register limit) with clumps=True (only_spheres=False)
             # so any accidental O(N) rotation refresh or whole-array op fails loudly.
             st = _make_state(dim, 100, 6.0, n_mat=2, n_species=n_sp, clumps=True)
             sy = jdem.System.create(
@@ -228,18 +365,6 @@ def test_schema_and_extractors_activate_for_all_builtins() -> None:
                 collider_type="NeighborList",
                 collider_kw={"state": st, "cutoff": 1.8, "skin": 0.3},
             )
-            assert (
-                compile_force_spec(
-                    law,
-                    st,
-                    sy,
-                    st.pos,
-                    advance_history=True,
-                    quasistatic=False,
-                    pack=ArgPack(),
-                )
-                is not None
-            ), f"Force spec failed for {label} {dim}D"
             if is_pallas_enabled():
                 assert can_use_pallas_csr_forces(
                     st, sy, advance_history=True, quasistatic=False
@@ -270,11 +395,11 @@ def _eval_force_once_or_twice(
 def test_pallas_vs_pure_jax_all_forces_neighbor_list() -> None:
     """Parity across distinct built-in force law families (direct force + multi-step remap)."""
     if not is_pallas_enabled():
-        pytest.skip("Pallas Triton GPU backend not active on this host")
+        pytest.skip("GPU kernels not active on this host")
 
     mat = _make_materials(2)
     # test_schema_and_extractors_activate_for_all_builtins already compiles all
-    # 12 laws in 2D & 3D. Execute one representative per Triton codegen family:
+    # 12 laws in 2D & 3D. Execute one representative per kernel code family:
     # central (spring), velocity-dependent (damped_spring), non-trivial cutoff
     # (lj), stateful+cond+torque (cundall_elastic), and router+combiner+both
     # Cundall parameterizations+WCA (router_history).
@@ -345,7 +470,7 @@ def test_pallas_vs_pure_jax_all_forces_neighbor_list() -> None:
 def test_pallas_vs_pure_jax_all_domains_cell_and_nl() -> None:
     """Parity across all 5 built-in domains (2D & 3D, clumps) for CellList, StaticCellList, NL."""
     if not is_pallas_enabled():
-        pytest.skip("Pallas Triton GPU backend not active on this host")
+        pytest.skip("GPU kernels not active on this host")
 
     mat = _make_materials(2)
     force_cases: list[tuple[str, jdem.State, jdem.System]] = []
@@ -453,7 +578,7 @@ def test_pallas_vs_pure_jax_all_domains_cell_and_nl() -> None:
 def test_pallas_vs_pure_jax_batched_vmap_and_ad() -> None:
     """Verify 2D batched vmap (non-pow2 B & N) and reverse/forward AD parity."""
     if not is_pallas_enabled():
-        pytest.skip("Pallas Triton GPU backend not active on this host")
+        pytest.skip("GPU kernels not active on this host")
 
     B, N, dim = 7, 29, 3
     box_l = 4.0
@@ -770,7 +895,7 @@ class _CustomPeriodicDomain(Domain):
 
 
 def test_pallas_custom_force_laws_and_fallback() -> None:
-    """Arbitrary user ForceModels and Domains compile to Pallas & match Pure-JAX."""
+    """Arbitrary user ForceModels and Domains give GPU kernels & match Pure-JAX."""
     mat = _make_materials(2)
     morse = _CustomMorseForce(depth=jnp.asarray(2.0), alpha=jnp.asarray(1.5))
     hist_law = _CustomHistoryTorqueForce(k_n=jnp.asarray(15.0), k_t=jnp.asarray(5.0))
@@ -795,18 +920,10 @@ def test_pallas_custom_force_laws_and_fallback() -> None:
             collider_type="NeighborList",
             collider_kw={"state": st_check, "cutoff": 1.6, "skin": 0.2},
         )
-        assert (
-            compile_force_spec(
-                law,
-                st_check,
-                sy,
-                st_check.pos,
-                advance_history=True,
-                quasistatic=False,
-                pack=ArgPack(),
-            )
-            is not None
-        ), f"Custom law failed to compile: {type(law).__name__}"
+        if is_pallas_enabled():
+            assert can_use_pallas_csr_forces(
+                st_check, sy, advance_history=True, quasistatic=False
+            ), f"Custom law failed to compile: {type(law).__name__}"
 
     sy_unsup = jdem.System.create(
         state_shape=st_check.shape,
@@ -818,21 +935,8 @@ def test_pallas_custom_force_laws_and_fallback() -> None:
         collider_type="NeighborList",
         collider_kw={"state": st_check, "cutoff": 1.6, "skin": 0.2},
     )
-    assert (
-        compile_force_spec(
-            unsupported,
-            st_check,
-            sy_unsup,
-            st_check.pos,
-            advance_history=True,
-            quasistatic=False,
-            pack=ArgPack(),
-        )
-        is None
-    )
-
     if not is_pallas_enabled():
-        pytest.skip("Pallas Triton GPU backend not active on this host")
+        pytest.skip("GPU kernels not active on this host")
 
     assert not can_use_pallas_csr_forces(
         st_check, sy_unsup, advance_history=True, quasistatic=False
@@ -922,10 +1026,6 @@ def test_pallas_custom_force_laws_and_fallback() -> None:
         collider_kw={"state": st_cd, "cell_size": 1.5},
     )
     assert extract_grid_topology(custom_dom_3d, 3) is not None
-    assert (
-        compile_displacement_spec(sy_cd_nl, 3, st_cd.pos.dtype, pack=ArgPack())
-        is not None
-    )
     cases.append(("custom_domain_nl_3D", st_cd, sy_cd_nl))
     cases.append(("custom_domain_cell_3D", st_cd, sy_cd_cell))
 

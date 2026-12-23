@@ -38,7 +38,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "jax>=0.8.1",
+    "jax>=0.9.1",
     "numpy",
     "scipy",
     "optax>=0.2.8",

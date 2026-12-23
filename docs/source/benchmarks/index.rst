@@ -45,7 +45,7 @@ Running Benchmarks Locally
    # Custom packing fraction, velocity, or polydispersity (ad-hoc run; stdout only by default)
    python -m benchmarks --dim 3d --domain periodic --collider cell_list --phi 0.55 --vel 0.3 --alpha 1.2 --steps 200
 
-   # Regular benchmark run with Pallas Triton GPU kernels disabled
+   # Regular benchmark run with Pallas GPU kernels disabled
    python -m benchmarks --dim 3d --domain periodic --collider nl_cell_list --pallas off
 
    # Record this commit into benchmarks/history.jsonl (merges partial runs cleanly)

@@ -231,11 +231,13 @@ pip install "JaxDEM[io]"           # with VTK, HDF5 and checkpoint output
 pip install "JaxDEM[all]"          # with output and reinforcement learning
 ```
 
-JaxDEM needs Python 3.12 or newer and JAX 0.8.1 or newer. The default JAX package runs on the CPU. For an NVIDIA GPU, install the CUDA build of JAX in the same command:
+JaxDEM needs Python 3.12 or newer and JAX 0.9.1 or newer. The default JAX package runs on the CPU. For an NVIDIA GPU, install the CUDA build of JAX in the same command:
 
 ```bash
 pip install "JaxDEM[io]" "jax[cuda13]"
 ```
+
+On a CUDA GPU, the neighbor search and the contact forces run as [Pallas GPU kernels](https://cdelv.github.io/JaxDEM/auto_examples/installation_guide.html#gpu-acceleration-with-pallas), which JaxDEM compiles from your force law. You need nothing more than JAX.
 
 The [installation guide](https://cdelv.github.io/JaxDEM/auto_examples/installation_guide.html) has the other backends and the setup for development. To get the current `main` branch, install from GitHub:
 
