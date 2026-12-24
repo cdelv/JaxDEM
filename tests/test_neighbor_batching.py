@@ -234,8 +234,9 @@ def test_source_decoding_handles_empty_rows_overflow_and_vmap(capacity):
     np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("domain", ["periodic", "leesedwards"])
-def test_within_skin_geometry_batch_skips_neighbor_search(domain, monkeypatch):
+def test_within_skin_geometry_batch_skips_neighbor_search(domain, nested, monkeypatch):
     from jaxdem.colliders import _neighbor_cache
 
     state, system = case(
@@ -256,6 +257,10 @@ def test_within_skin_geometry_batch_skips_neighbor_search(domain, monkeypatch):
             (state, replace(system, domain=replace(system.domain, **geometry)))
         )
     states, systems = stack(pairs)
+    check = jax.vmap(_neighbor_cache.check_and_rebuild)
+    if nested:
+        states, systems = stack([(states, systems), (states, systems)])
+        check = jax.vmap(check)
     builds = []
     original = _neighbor_cache.build_pairs
 
@@ -264,7 +269,7 @@ def test_within_skin_geometry_batch_skips_neighbor_search(domain, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(_neighbor_cache, "build_pairs", tracked)
-    actual = jax.jit(jax.vmap(_neighbor_cache.check_and_rebuild))(states, systems)
+    actual = jax.jit(check)(states, systems)
     jax.block_until_ready(actual)
     jax.effects_barrier()
     assert not builds
@@ -274,15 +279,17 @@ def test_within_skin_geometry_batch_skips_neighbor_search(domain, monkeypatch):
         np.testing.assert_array_equal(after, before)
 
 
+@pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("in_place", [False, True])
-def test_batched_rebuild_of_some_replicas(in_place, monkeypatch):
+def test_batched_rebuild_of_some_replicas(in_place, nested, monkeypatch):
     """One, a few and all dirty replicas, with small and with large pools."""
     from jaxdem.colliders import _neighbor_cache
 
     if in_place:  # the branch that large pools take
         monkeypatch.setattr(_neighbor_cache, "_IN_PLACE_POOL_SIZE", 0)
     state, system = jd.System.initialize(*case(backend="naive", force=Remember()))
-    check = jax.jit(jax.vmap(_neighbor_cache.check_and_rebuild))
+    check = jax.vmap(_neighbor_cache.check_and_rebuild)
+    check = jax.jit(jax.vmap(check) if nested else check)
     for dirty in (1, 3, 6):
         pairs = [
             (
@@ -290,11 +297,18 @@ def test_batched_rebuild_of_some_replicas(in_place, monkeypatch):
                 replace(
                     system,
                     collider=replace(
-                        system.collider, invalidated=jnp.asarray(i < dirty)
+                        # The last ones: the dirty indices do not start at 0.
+                        system.collider,
+                        invalidated=jnp.asarray(i >= 6 - dirty),
                     ),
                 ),
             )
             for i in range(6)
         ]
         expected = [_neighbor_cache.check_and_rebuild(s, y) for s, y in pairs]
-        assert_tree_close(check(*stack(pairs)), jd.System.stack(expected))
+        batch, want = stack(pairs), jd.System.stack(expected)
+        if nested:  # for 1 and 3 dirty, the first row of the outer batch is clean
+            batch, want = jax.tree.map(
+                lambda x: x.reshape((2, 3) + x.shape[1:]), (batch, want)
+            )
+        assert_tree_close(check(*batch), want)

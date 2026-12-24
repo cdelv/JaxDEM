@@ -146,13 +146,10 @@ def _convert(v: Any, src: Any, dst: Any) -> Any:
     if sf and df:
         op = arith.extf if dst.itemsize > src.itemsize else arith.truncf
     elif sf:  # as in XLA: out of range saturates, and a NaN gives 0
-        op = arith.fptoui if _is_unsigned(dst) else arith.fptosi
-        nan = arith.cmpf(arith.CmpFPredicate.UNO, v, v)
-        if dst.itemsize < 4:  # the GPU saturates at 32 and 64 bits only
-            limits = np.iinfo(dst)
-            v = arith.minimumf(v, _const(limits.max, src))
-            v = arith.maximumf(v, _const(limits.min, src))
-        return arith.select(nan, _const(0, dst), op(ty, v))
+        # Not ``fptosi``: LLVM takes its out-of-range values as impossible.
+        kind = "ui" if _is_unsigned(dst) else "si"
+        name = f"llvm.fpto{kind}.sat.i{8 * dst.itemsize}.f{8 * src.itemsize}"
+        return llvm.call_intrinsic(ty, name, [v], [], [])
     elif df:
         op = arith.uitofp if _is_unsigned(src) else arith.sitofp
     else:
@@ -214,6 +211,22 @@ def _libdevice(symbol: str, operands: list[Any]) -> Any:
     ).results[0]
 
 
+def _int_divide(name: str, dtype: Any, a: Any, b: Any) -> Any:
+    """``a / b`` or ``a % b`` of integers, with the XLA results for ``b == 0``.
+
+    LLVM takes a zero divisor as impossible, and then deletes a guard such as
+    ``jnp.where(b != 0, a // b, 0)``. So the kernel never divides by zero.
+    """
+    zero = _cmp("eq", dtype, b, _const(0, dtype))
+    safe = arith.select(zero, _const(1, dtype), b)
+    if _is_unsigned(dtype):
+        op = arith.divui if name == "div" else arith.remui
+    else:
+        op = arith.divsi if name == "div" else arith.remsi
+    # XLA: ``x / 0`` has all bits set, and ``x % 0`` is ``x``.
+    return arith.select(zero, _const(-1, dtype) if name == "div" else a, op(a, safe))
+
+
 def _scalar_op(
     name: str, params: dict[str, Any], dtypes: list[Any], out: Any, v: list[Any]
 ) -> Any:
@@ -228,13 +241,13 @@ def _scalar_op(
         if d == bool:
             return (arith.ori if name == "add" else arith.andi)(v[0], v[1])
         return getattr(arith, name + ("f" if flt else "i"))(v[0], v[1])
-    if name == "div":
-        op = arith.divf if flt else arith.divui if _is_unsigned(d) else arith.divsi
-        return op(v[0], v[1])
-    if name == "rem":
-        if flt:  # NVPTX has no ``frem``
-            return _libdevice("__nv_fmodf" if d == np.float32 else "__nv_fmod", v)
-        return (arith.remui if _is_unsigned(d) else arith.remsi)(v[0], v[1])
+    if name in ("div", "rem"):
+        if not flt:
+            return _int_divide(name, d, v[0], v[1])
+        if name == "div":
+            return arith.divf(v[0], v[1])
+        # NVPTX has no ``frem``
+        return _libdevice("__nv_fmodf" if d == np.float32 else "__nv_fmod", v)
     if name in ("max", "min"):
         if flt:
             suffix = "imumf"
@@ -716,7 +729,7 @@ def _scan(eqn: Any, args: list[Any]) -> list[Any]:
     if "num_consts" in p:
         nc, nk = int(p["num_consts"]), int(p["num_carry"])
     else:
-        consts_ft, carry_ft, _ = p["ft_in"].elts
+        consts_ft, carry_ft, _ = p["ft_in"].unpack()
         nc, nk = len(consts_ft), len(carry_ft)
     consts, carry, xs = args[:nc], _carry(args[nc : nc + nk]), args[nc + nk :]
     ys_avals = [v.aval for v in eqn.outvars[nk:]]
@@ -792,6 +805,8 @@ def _equation(eqn: Any, args: list[Any]) -> list[Any]:
     if name in ("stop_gradient", "copy"):
         return [args[0]]
 
+    if not avals:  # an effect, such as ``jax.debug.print``
+        raise Unsupported(f"primitive {name}")
     shape, dtype = avals[0].shape, avals[0].dtype
 
     if name == "slice":
@@ -968,7 +983,8 @@ def _used(jaxpr: Any) -> tuple[list[Any], set[Any]]:
     live = {v for v in jaxpr.outvars if isinstance(v, Var)}
     kept = []
     for eqn in reversed(jaxpr.eqns):
-        if any(v in live for v in eqn.outvars):
+        # An equation with no output is an effect: keep it.
+        if not eqn.outvars or any(v in live for v in eqn.outvars):
             kept.append(eqn)
             live.update(a for a in eqn.invars if isinstance(a, Var))
     return kept[::-1], live

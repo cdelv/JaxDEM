@@ -505,6 +505,11 @@ def _search_pairs(
     search_aabbs: tuple[Any, Any] | None = None,
 ) -> tuple[Any, ...]:
     """Keep scalar search and share traversal for explicit environment batches."""
+    # Search outputs are discrete, and the GPU kernels have no derivative rule.
+    # The later force evaluation reads the original differentiable state and system.
+    state, system, cutoff, search_radii, skin, search_aabbs = jax.tree.map(
+        jax.lax.stop_gradient, (state, system, cutoff, search_radii, skin, search_aabbs)
+    )
     compact = _compact_search_inputs(state, system)
     if compact is None:
         # Custom domains can read any full-system field through their methods.
@@ -512,11 +517,6 @@ def _search_pairs(
             state, system, cutoff, capacity, search_radii, skin, search_aabbs
         )
     state, system = compact
-    # Search outputs are discrete. The later force evaluation reads the original
-    # differentiable state and system, outside this custom batching boundary.
-    state, system, cutoff, search_radii, skin, search_aabbs = jax.tree.map(
-        jax.lax.stop_gradient, (state, system, cutoff, search_radii, skin, search_aabbs)
-    )
 
     @custom_vmap
     def dispatch(
@@ -1922,23 +1922,24 @@ def _rebuild_selected_vmap(
     # Rebuild only the dirty replicas even for small batches: selecting whole
     # pools after rebuilding every replica cost 27% of B=6 step time.
     ks = tuple(k for k in (1, 4, 16) if needs_b and k < axis_size)
-    branch_idx = sum((n_dirty > k).astype(int) for k in ks)
-    branches = tuple(partial(run_subbatch, k) for k in ks) + (run_all,)
+    # Branch 0 keeps the pools: an outer vmap runs the switch for its clean rows.
+    branch_idx = sum((n_dirty > k).astype(int) for k in (0, *ks))
+    rebuilds = tuple(partial(run_subbatch, k) for k in ks) + (run_all,)
     if col.neighbor_list.size + col.history.size < _IN_PLACE_POOL_SIZE:
         col = jax.lax.cond(
-            n_dirty > 0,
-            lambda cur: jax.lax.switch(branch_idx, branches, cur),
+            _shared_any(n_dirty > 0),
+            lambda cur: jax.lax.switch(branch_idx, (lambda c: c, *rebuilds), cur),
             lambda cur: cur,
             col,
         )
     else:
         # One 0-or-1-iteration loop for each branch: XLA updates the pools of a
         # loop carry in place, but a conditional copies them.
-        for index, rebuild in enumerate(branches):
+        for index, rebuild in enumerate(rebuilds, 1):
             col = jax.lax.while_loop(
                 lambda carry: carry[0],
                 lambda carry: (jnp.asarray(False), rebuild(carry[1])),
-                ((n_dirty > 0) & (branch_idx == index), col),
+                (branch_idx == index, col),
             )[1]
     return col, jax.tree.map(lambda _: True, col)
 

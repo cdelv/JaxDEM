@@ -242,6 +242,8 @@ def test_gpu_map_matches_vmap() -> None:
                 a.at[i % 3].apply(jnp.exp)[1] + ((a > 0.5) @ (a > 0.3)),
                 jnp.argmax(a.at[1].set(jnp.where(i % 2 == 0, jnp.nan, v))),
                 (1000 * u).astype(jnp.int8) + (-9 * u).astype(jnp.uint8) * 1.0,
+                # A zero divisor under a guard, and one without: XLA's ``x % 0``.
+                jnp.where(i % 7 != 0, i // (i % 7), -1) + jax.lax.rem(i, i % 5),
             )
         )
 
@@ -346,7 +348,11 @@ def test_schema_and_extractors_activate_for_all_builtins(
                 expected = (
                     {"jaxdem_cell_forces"}
                     if col_type == "CellList"
-                    else {"jaxdem_csr_forces"}
+                    else {
+                        "jaxdem_count_pairs",
+                        "jaxdem_fill_pairs",
+                        "jaxdem_csr_forces",
+                    }
                 )
                 assert expected <= set(built), f"{dom_kind} {dim}D: {built}"
                 assert all(built.values()), f"{dom_kind} {dim}D: {built}"
@@ -387,8 +393,12 @@ def _eval_force_once_or_twice(
     """Evaluate collider force (twice for stateful laws so non-zero history is exercised)."""
     st1, sy1 = sy.collider.compute_force(st, sy)
     if getattr(sy1.collider, "history", jnp.empty((0,))).size > 0:
-        st1 = replace(st1, pos_c=st1.pos_c + st1.vel * sy1.dt)
+        builds = int(sy1.collider.n_build_times)
+        # A move of all particles by the skin: the list builds again and must
+        # carry the history over.
+        st1 = replace(st1, pos_c=st1.pos_c + st1.vel * sy1.dt + sy1.collider.skin)
         st1, sy1 = sy1.collider.compute_force(st1, sy1)
+        assert int(sy1.collider.n_build_times) == builds + 1
     return st1, sy1
 
 
