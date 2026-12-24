@@ -29,14 +29,10 @@ __all__ = [
 _PALLAS_OVERRIDE: bool | None = None
 
 
-def _env_disables_pallas() -> bool:
-    return os.environ.get("JAXDEM_DISABLE_PALLAS", "") == "1"
-
-
 def _want_pallas() -> bool:
     if _PALLAS_OVERRIDE is not None:
         return _PALLAS_OVERRIDE
-    return not _env_disables_pallas()
+    return os.environ.get("JAXDEM_DISABLE_PALLAS", "") != "1"
 
 
 def _is_cuda(dev: Any) -> bool:

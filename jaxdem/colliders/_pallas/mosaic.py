@@ -19,6 +19,7 @@ caller can use pure JAX.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import itertools
 import math
@@ -241,10 +242,7 @@ def _scalar_op(
             suffix = "ui" if _is_unsigned(d) else "si"
         return getattr(arith, name + suffix)(v[0], v[1])
     if name == "clamp":  # clamp(lo, x, hi)
-        lo, x, hi = v
-        high = "maximumf" if flt else "maxui" if _is_unsigned(d) else "maxsi"
-        low = "minimumf" if flt else "minui" if _is_unsigned(d) else "minsi"
-        return getattr(arith, low)(getattr(arith, high)(lo, x), hi)
+        return _binary("min", d, _binary("max", d, v[0], v[1]), v[2])
     if name == "neg":
         return arith.negf(v[0]) if flt else arith.subi(_const(0, d), v[0])
     if name == "abs":
@@ -256,8 +254,7 @@ def _scalar_op(
         pos = arith.select(_cmp("gt", d, v[0], zero), one, v[0])
         return arith.select(_cmp("lt", d, v[0], zero), minus, pos)
     if name in ("and", "or", "xor"):
-        op = {"and": arith.andi, "or": arith.ori, "xor": arith.xori}[name]
-        return op(v[0], v[1])
+        return getattr(arith, name + "i")(v[0], v[1])
     if name == "not":
         return arith.xori(v[0], _const(1 if d == bool else -1, d))
     if name == "shift_left":
@@ -458,8 +455,7 @@ def _gather(
 ) -> _Reg:
     dn = params["dimension_numbers"]
     sizes = tuple(params["slice_sizes"])
-    op_batch = tuple(getattr(dn, "operand_batching_dims", ()))
-    idx_batch = tuple(getattr(dn, "start_indices_batching_dims", ()))
+    op_batch, idx_batch = dn.operand_batching_dims, dn.start_indices_batching_dims
     batch_dims = [d for d in range(len(shape)) if d not in dn.offset_dims]
     rest = [
         d
@@ -505,8 +501,7 @@ def _scatter(
 ) -> _Mem | _Reg:
     dn = params["dimension_numbers"]
     window_dims = tuple(dn.update_window_dims)
-    op_batch = tuple(getattr(dn, "operand_batching_dims", ()))
-    idx_batch = tuple(getattr(dn, "scatter_indices_batching_dims", ()))
+    op_batch, idx_batch = dn.operand_batching_dims, dn.scatter_indices_batching_dims
     batch_dims = [d for d in range(len(updates.shape)) if d not in window_dims]
     rest = [
         d
@@ -555,8 +550,7 @@ def _scatter(
             return value if combine is None else _binary(combine, d, old, value)
 
         if isinstance(operand, _Mem):
-
-            def write() -> None:
+            with contextlib.nullcontext() if inside is None else mgpu.when(inside):
                 address = _address(operand.offset, where, operand.strides)
                 replaces = combine is None and update is None
                 old = None if replaces else _load(operand, address)
@@ -564,14 +558,6 @@ def _scatter(
                 if operand.dtype == bool:
                     new = arith.extui(ir.IntegerType.get_signless(8), new)
                 llvm.store(new, _element_ptr(operand, address)[0])
-
-            if inside is None:
-                write()
-            else:
-                op = scf.IfOp(inside)
-                with ir.InsertionPoint(op.then_block):
-                    write()
-                    scf.YieldOp([])
         else:
             assert lanes is not None
             address = _address(0, where, _strides(operand.shape))
@@ -621,26 +607,23 @@ def _flatten(vals: list[Any]) -> list[Any]:
 
 def _unflatten(like: list[Any], values: Any) -> list[Any]:
     it = iter(values)
-    out = []
-    for v in like:
-        if _by_reference(v):
-            out.append(v)
-        else:
-            out.append(_reg(v.shape, v.dtype, [next(it) for _ in range(v.lanes.size)]))
-    return out
-
-
-def _next_carry(carry: list[Any], new: list[Any]) -> list[Any]:
-    for old, val in zip(carry, new, strict=True):
-        if _by_reference(old) != _by_reference(val) or (
-            _by_reference(old) and old is not val
-        ):
-            raise Unsupported("a loop must return the inout array that it got")
-    return _flatten([v if _by_reference(v) else _materialize(v) for v in new])
+    return [
+        v
+        if _by_reference(v)
+        else _reg(v.shape, v.dtype, list(itertools.islice(it, v.lanes.size)))
+        for v in like
+    ]
 
 
 def _carry(vals: list[Any]) -> list[Any]:
     return [v if _by_reference(v) else _materialize(v) for v in vals]
+
+
+def _next_carry(carry: list[Any], new: list[Any]) -> list[Any]:
+    for old, val in zip(carry, new, strict=True):
+        if (_by_reference(old) or _by_reference(val)) and old is not val:
+            raise Unsupported("a loop must return the inout array that it got")
+    return _flatten(_carry(new))
 
 
 def _cond(eqn: Any, args: list[Any]) -> list[Any]:
@@ -687,10 +670,7 @@ def _cond(eqn: Any, args: list[Any]) -> list[Any]:
         return list(op.results)
 
     results = iter(chain(0))
-    if any(
-        any(a is not b for a, b in zip(refs, references[0], strict=True))
-        for refs in references[1:]
-    ):
+    if any(refs != references[0] for refs in references[1:]):  # by identity
         raise Unsupported("branches must return the same inout array")
     out = []
     for ref, aval, small in zip(references[0], avals, slots, strict=True):
@@ -726,8 +706,6 @@ def _row(x: _Mem | _Reg, k: Any) -> _Mem | _Reg:
         return _settle(
             replace(x, shape=x.shape[1:], strides=x.strides[1:], offset=offset)
         )
-    if isinstance(k, int):
-        return _Reg(x.dtype, x.lanes[k : k + 1].reshape(x.shape[1:]))
     elems = [_element(x, [k, *c]) for c in itertools.product(*map(range, x.shape[1:]))]
     return _reg(x.shape[1:], x.dtype, elems)
 
@@ -796,7 +774,7 @@ def _equation(eqn: Any, args: list[Any]) -> list[Any]:
         ]
         return [_reg(shape, dtype, elems)]
 
-    if name in ("jit", "pjit", "custom_jvp_call", "custom_vjp_call"):
+    if name in ("jit", "custom_jvp_call", "custom_vjp_call"):
         return _closed(params.get("jaxpr") or params["call_jaxpr"], args)
     if name == "cond":
         return _cond(eqn, args)
@@ -805,18 +783,11 @@ def _equation(eqn: Any, args: list[Any]) -> list[Any]:
     if name == "scan":
         return _scan(eqn, args)
     if name == "call_hi_primitive":
-        prim = params.get("_prim")
-        expand = getattr(prim, "expand", None)
-        if expand is None:
-            raise Unsupported(f"primitive {prim}")
+        prim = params["_prim"]
         sample = [jax.ShapeDtypeStruct(a.aval.shape, a.aval.dtype) for a in eqn.invars]
-        tree = getattr(prim, "in_tree", None)
-        if tree is None:
-            sub = jax.make_jaxpr(expand)(*sample)
-        else:
-            sub = jax.make_jaxpr(
-                lambda *flat: expand(*jax.tree_util.tree_unflatten(tree, flat))
-            )(*sample)
+        sub = jax.make_jaxpr(
+            lambda *flat: prim.expand(*jax.tree.unflatten(prim.in_tree, flat))
+        )(*sample)
         return _closed(sub, args)
     if name in ("stop_gradient", "copy"):
         return [args[0]]
@@ -880,16 +851,14 @@ def _equation(eqn: Any, args: list[Any]) -> list[Any]:
     if name == "pad":
         r, fill = _materialize(args[0]), _materialize(args[1]).lanes.item()
         out = np.full(shape, fill, dtype=object)
-        src, dst = [], []
-        for d, (lo, _, interior) in enumerate(params["padding_config"]):
-            step = interior + 1
-            first = max(0, (-lo + step - 1) // step) if lo < 0 else 0
-            at = lo + first * step
-            count = max(0, min(r.shape[d] - first, (shape[d] - at + step - 1) // step))
-            src.append(slice(first, first + count))
-            dst.append(slice(at, at + count * step, step))
-        if all(s.stop > s.start for s in src):
-            out[tuple(dst)] = r.lanes[tuple(src)]
+        config = params["padding_config"]
+        for coord in np.ndindex(r.shape):
+            at = tuple(
+                lo + c * (step + 1)
+                for c, (lo, _, step) in zip(coord, config, strict=True)
+            )
+            if all(0 <= a < size for a, size in zip(at, shape, strict=True)):
+                out[at] = r.lanes[coord]  # negative padding crops
         return [_reg(shape, r.dtype, list(out.ravel()))]
     if name == "iota":
         axis = int(params["dimension"])
@@ -1035,33 +1004,28 @@ def gpu_map(
 
     # Kernel arguments: the closed-over arrays, the inputs that the trace
     # reads, and each inout array.
-    arrays: list[Any] = []
-    sources: list[tuple[str, int]] = []
-    inline: dict[int, Any] = {}
-    for k, (var, val) in enumerate(zip(jaxpr.constvars, closed.consts, strict=True)):
-        if var not in live:
-            continue
-        if not isinstance(val, jax.core.Tracer) and np.size(val) <= _MAX_REG:
-            inline[k] = np.asarray(val)
-        else:
-            arrays.append(val)
-            sources.append(("const", k))
-    for k, (var, val) in enumerate(
-        zip(jaxpr.invars[1 : 1 + n_in], leaves[:n_in], strict=True)
-    ):
+    read: dict[Any, Any] = {}  # variable -> array
+    inline: dict[Any, Any] = {}  # variable -> small constant
+    for var, val in zip(jaxpr.constvars, closed.consts, strict=True):
         if var in live:
-            arrays.append(val)
-            sources.append(("in", k))
-    n_read = len(arrays)
-    arrays = [jnp.asarray(a) for a in (*arrays, *inout_leaves)]
-    shapes = [a.shape for a in arrays]  # what ``fn`` sees
-    dtypes = [a.dtype for a in arrays]
+            small = not isinstance(val, jax.core.Tracer) and np.size(val) <= _MAX_REG
+            (inline if small else read)[var] = val
+    invars = jaxpr.invars[1 : 1 + n_in]
+    read.update(
+        (var, val)
+        for var, val in zip(invars, leaves[:n_in], strict=True)
+        if var in live
+    )
+    n_read = len(read)
+    arrays = [jnp.asarray(a) for a in (*read.values(), *inout_leaves)]  # as ``fn``
     buffers = [a.astype(jnp.int8) if a.dtype == bool else a for a in arrays]
     # A zero-size array has no buffer: one element stands for it.
     buffers = [a if a.size else jnp.zeros((1,), a.dtype) for a in buffers]
     blocks = max(-(-n // block), 1)
 
-    def build(specs: list[Any], batched: tuple[bool, ...], batch: int) -> Any:
+    def build(full: list[Any], batched: tuple[bool, ...], batch: int) -> Any:
+        specs = [jax.ShapeDtypeStruct(a.shape, a.dtype) for a in full]
+
         def body(ctx: Any, *refs: Any) -> None:
             *refs, _ = refs
             i32 = ir.IntegerType.get_signless(32)
@@ -1079,35 +1043,25 @@ def gpu_map(
                 offset: Any = 0
                 if is_b:  # skip the rows of the batch before this one
                     offset = _address(0, [row], (buffers[k].size,))
-                mems.append(
-                    _Mem(
-                        mgpu.memref_ptr(ref),
-                        dtypes[k],
-                        shapes[k],
-                        _strides(shapes[k]),
-                        offset,
-                        k >= n_read,
-                    )
-                )
-            consts: list[Any] = [None] * len(jaxpr.constvars)
-            inputs: list[Any] = [None] * n_in
-            for (kind, k), mem in zip(sources, mems[:n_read], strict=True):
-                value = _materialize(mem) if not mem.shape else mem
-                (consts if kind == "const" else inputs)[k] = value
-            for k, val in inline.items():
-                consts[k] = _const_reg(val)
+                a, ptr = arrays[k], mgpu.memref_ptr(ref)
+                strides = _strides(a.shape)
+                mems.append(_Mem(ptr, a.dtype, a.shape, strides, offset, k >= n_read))
+            env = {
+                var: mem if mem.shape else _materialize(mem)
+                for var, mem in zip(read, mems[:n_read], strict=True)
+            }
+            env.update((var, _const_reg(val)) for var, val in inline.items())
+            consts = [env.get(var) for var in jaxpr.constvars]
+            inputs = [env.get(var) for var in invars]
             carried = mems[n_read:]
             index = _reg((), sample.dtype, [_convert(i, np.int32, sample.dtype)])
 
-            guard = scf.IfOp(
-                arith.cmpi(arith.CmpIPredicate.slt, i, arith.constant(i32, n))
-            )
-            with ir.InsertionPoint(guard.then_block):
+            last = arith.constant(i32, n)
+            with mgpu.when(arith.cmpi(arith.CmpIPredicate.slt, i, last)):
                 outs = _run(jaxpr, consts, [index, *inputs, *carried])
                 for out, mem in zip(outs, carried, strict=True):
                     if out is not mem:
                         raise Unsupported("fn must update its inout arrays in place")
-                scf.YieldOp([])
 
         grid = (blocks * (batch or 1), 1, 1)
         with make_ir_context(), ir.Location.unknown():
@@ -1122,11 +1076,8 @@ def gpu_map(
                 kernel_name=name,
             )
 
-    def shape_of(a: Any) -> Any:
-        return jax.ShapeDtypeStruct(a.shape, a.dtype)
-
     try:
-        single = build([shape_of(a) for a in buffers], (False,) * len(buffers), 0)
+        single = build(buffers, (False,) * len(buffers), 0)
     except Unsupported:
         return None
     except Exception as exc:
@@ -1163,10 +1114,10 @@ def gpu_map(
                         a = jnp.expand_dims(a, tuple(range(1, len(dims))))
                     full[k] = jnp.broadcast_to(a, (*dims, *buffers[k].shape))
             flags = tuple(is_batched)
-            if not math.prod(dims):  # a batch of zero: nothing to launch
-                return tuple(full[n_read:]), (True,) * len(full[n_read:])
-            inner = build([shape_of(a) for a in full], flags, math.prod(dims))
-            out = launcher(inner, dims, flags)(*full)
+            out = tuple(full[n_read:])
+            if math.prod(dims):  # a batch of zero launches nothing
+                inner = build(full, flags, math.prod(dims))
+                out = launcher(inner, dims, flags)(*full)
             return out, (True,) * len(out)
 
         return launch
@@ -1175,8 +1126,9 @@ def gpu_map(
 
     def run() -> tuple[Any, ...]:
         out = launch(*buffers)
+        # a zero-size array keeps its value: the output is its stand-in element
         return tuple(
-            a if not a.size else o.astype(bool) if a.dtype == bool else o
+            o.astype(a.dtype) if a.size else a
             for o, a in zip(out, arrays[n_read:], strict=True)
         )
 

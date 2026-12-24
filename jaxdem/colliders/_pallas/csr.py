@@ -98,7 +98,7 @@ def _csr_kernel(
         return force.at[i].set(f), torque.at[i].set(t), history
 
     with _suspend_rotation_cache_refresh():
-        run = gpu_map(
+        return gpu_map(
             csr_forces,
             state.N,
             col.row_offsets,
@@ -114,7 +114,6 @@ def _csr_kernel(
             name="jaxdem_csr_forces",
             block=128 if write else 512,  # measured: history writes like small blocks
         )
-    return run
 
 
 def can_use_pallas_csr_forces(
@@ -205,37 +204,20 @@ def pallas_remap_csr_history(
         or old_nbr.size == 0
         or old_hist.size == 0
         or old_offsets.shape[-1] <= 1
+        or math.prod(old_hist.shape[1:]) > 32
         or has_manual_axes(old_hist, old_offsets, old_nbr, new_offsets, new_nbr)
     ):
         return pure_fallback()
-    if math.prod(old_hist.shape[1:]) > 32:
-        return pure_fallback()
 
-    def _pure_remap(
-        oh: jax.Array,
-        o_off: jax.Array,
-        o_nbr: jax.Array,
-        n_off: jax.Array,
-        n_nbr: jax.Array,
-        init: jax.Array,
-    ) -> jax.Array:
-        from .._neighbor_cache import pair_sources, remap_history
-
-        old_src = pair_sources(
-            type("_C", (), {"neighbor_list": o_nbr, "row_offsets": o_off})()
-        )
-        new_src = pair_sources(
-            type("_C", (), {"neighbor_list": n_nbr, "row_offsets": n_off})()
-        )
-        return remap_history(oh, old_src, o_nbr, new_src, n_nbr, init)
+    from .._neighbor_cache import _remap_csr_sort
 
     def gpu_wrapped(
         oh: jax.Array,
+        init: jax.Array,
         o_off: jax.Array,
         o_nbr: jax.Array,
         n_off: jax.Array,
         n_nbr: jax.Array,
-        init: jax.Array,
     ) -> jax.Array:
         from .._partition import _shared_all
         from .mosaic import gpu_map
@@ -252,7 +234,7 @@ def pallas_remap_csr_history(
             name="jaxdem_remap_history",
         )
         if run is None:
-            return _pure_remap(oh, o_off, o_nbr, n_off, n_nbr, init)
+            return _remap_csr_sort(oh, init, o_off, o_nbr, n_off, n_nbr)
         max_old = jnp.max(o_off[1:] - o_off[:-1], initial=0)
         max_new = jnp.max(n_off[1:] - n_off[:-1], initial=0)
         # Row-local linear scan is O(deg^2); switch to O(E log E) sort+bsearch
@@ -261,33 +243,22 @@ def pallas_remap_csr_history(
         return lax.cond(
             use_local,
             lambda _: run()[0],
-            lambda _: _pure_remap(oh, o_off, o_nbr, n_off, n_nbr, init),
+            lambda _: _remap_csr_sort(oh, init, o_off, o_nbr, n_off, n_nbr),
             None,
         )
 
     @jax.custom_jvp
-    def _remap_ad(
-        oh: jax.Array,
-        init: jax.Array,
-        o_off: jax.Array,
-        o_nbr: jax.Array,
-        n_off: jax.Array,
-        n_nbr: jax.Array,
-    ) -> jax.Array:
-        return platform_dispatch(
-            gpu_wrapped, _pure_remap, oh, o_off, o_nbr, n_off, n_nbr, init
-        )
+    def _remap_ad(*args: jax.Array) -> jax.Array:
+        return platform_dispatch(gpu_wrapped, _remap_csr_sort, *args)
 
     @_remap_ad.defjvp
     def _remap_ad_jvp(primals: Any, tangents: Any) -> Any:
-        p_oh, p_init, p_ooff, p_onbr, p_noff, p_nnbr = primals
-        t_oh, t_init, *_ = tangents
         return (
             _remap_ad(*primals),
             jax.jvp(
-                lambda a, b: _pure_remap(a, p_ooff, p_onbr, p_noff, p_nnbr, b),
-                (p_oh, p_init),
-                (t_oh, t_init),
+                lambda a, b: _remap_csr_sort(a, b, *primals[2:]),
+                primals[:2],
+                tangents[:2],
             )[1],
         )
 

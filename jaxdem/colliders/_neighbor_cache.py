@@ -1840,8 +1840,7 @@ def _build_one_cache(
     )
 
 
-@custom_vmap
-def _rebuild_selected(
+def _rebuild_one(
     needs_build: Any,
     state: Any,
     system: Any,
@@ -1849,13 +1848,17 @@ def _rebuild_selected(
     metric: Any,
     facet_id: Any,
 ) -> Any:
-    """Rebuild only replicas with ``needs_build=True``, sub-batching under ``vmap``."""
+    """The collider of one replica, rebuilt where ``needs_build``."""
     return jax.lax.cond(
         needs_build,
         lambda _: _build_one_cache(state, system, cutoff, metric, facet_id),
         lambda _: system.collider,
         None,
     )
+
+
+# Under ``vmap`` the rule below rebuilds only the replicas that need it.
+_rebuild_selected = custom_vmap(_rebuild_one)
 
 
 @_rebuild_selected.def_vmap
@@ -1881,16 +1884,10 @@ def _rebuild_selected_vmap(
     axes = jax.tree.map(lambda b: 0 if b else None, payload_b)
 
     def run_all(cur: Any) -> Any:
-        def one(nb: Any, *p: Any) -> Any:
-            return jax.lax.cond(
-                nb,
-                lambda _: _build_one_cache(*p),
-                lambda _: p[1].collider,
-                None,
-            )
-
         return jax.vmap(
-            one, in_axes=(0 if needs_b else None, *axes), axis_size=axis_size
+            _rebuild_one,
+            in_axes=(0 if needs_b else None, *axes),
+            axis_size=axis_size,
         )(needs_build, state, replace(system, collider=cur), cutoff, metric, facet_id)
 
     n_dirty = jnp.sum(needs_build, dtype=int)
@@ -2197,17 +2194,13 @@ def _check_and_rebuild_body(
             )
         return jax.lax.cond(
             _shared_any(needs_build),
-            lambda _: jax.lax.cond(
+            lambda _: _rebuild_one(
                 needs_build,
-                lambda __: _build_one_cache(
-                    state,
-                    replace(system, collider=cur_col),
-                    chk.cutoff,
-                    chk.metric,
-                    chk.facet_id,
-                ),
-                lambda __: cur_col,
-                None,
+                state,
+                replace(system, collider=cur_col),
+                chk.cutoff,
+                chk.metric,
+                chk.facet_id,
             ),
             lambda _: cur_col,
             None,
