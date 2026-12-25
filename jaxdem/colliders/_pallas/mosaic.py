@@ -233,6 +233,8 @@ def _scalar_op(
     """Apply the elementwise primitive ``name`` to one scalar of each operand."""
     d = dtypes[0]
     flt = _is_float(d)
+    if name == "add_any":  # the sum of two cotangents, in ``jax.grad``
+        name = "add"
     if name in _FLOAT_UNARY:
         return _FLOAT_UNARY[name](v[0])
     if name in ("eq", "ne", "lt", "le", "gt", "ge"):
@@ -249,17 +251,19 @@ def _scalar_op(
         # NVPTX has no ``frem``
         return _libdevice("__nv_fmodf" if d == np.float32 else "__nv_fmod", v)
     if name in ("max", "min"):
-        if flt:
-            suffix = "imumf"
-        else:
-            suffix = "ui" if _is_unsigned(d) else "si"
-        return getattr(arith, name + suffix)(v[0], v[1])
+        if flt:  # not ``arith.maximumf``: on the GPU it loses the sign of zero
+            intrinsic = f"llvm.{name}imum.f{8 * d.itemsize}"
+            return llvm.call_intrinsic(v[0].type, intrinsic, v, [], [])
+        return getattr(arith, name + ("ui" if _is_unsigned(d) else "si"))(v[0], v[1])
     if name == "clamp":  # clamp(lo, x, hi)
         return _binary("min", d, _binary("max", d, v[0], v[1]), v[2])
     if name == "neg":
         return arith.negf(v[0]) if flt else arith.subi(_const(0, d), v[0])
     if name == "abs":
-        return mm.absf(v[0]) if flt else mm.absi(v[0])
+        if flt:
+            return mm.absf(v[0])
+        # Not ``math.absi``: JAX 0.9.1 cannot compile it for int8, int16 or int64.
+        return arith.maxsi(v[0], arith.subi(_const(0, d), v[0]))
     if name == "sign":
         zero, one = _const(0, d), _const(1, d)
         minus = arith.negf(one) if flt else _const(-1, d)
@@ -270,12 +274,15 @@ def _scalar_op(
         return getattr(arith, name + "i")(v[0], v[1])
     if name == "not":
         return arith.xori(v[0], _const(1 if d == bool else -1, d))
-    if name == "shift_left":
-        return arith.shli(v[0], v[1])
-    if name == "shift_right_arithmetic":
-        return arith.shrsi(v[0], v[1])
-    if name == "shift_right_logical":
-        return arith.shrui(v[0], v[1])
+    if name.startswith("shift_"):
+        # LLVM takes an amount of the width or more as impossible. XLA gives 0,
+        # or the sign for an arithmetic shift. A negative amount counts as large.
+        width = 8 * d.itemsize
+        if name == "shift_right_arithmetic":
+            return arith.shrsi(v[0], arith.minui(v[1], _const(width - 1, d)))
+        op = arith.shli if name == "shift_left" else arith.shrui
+        inside = arith.cmpi(arith.CmpIPredicate.ult, v[1], _const(width, d))
+        return arith.select(inside, op(v[0], v[1]), _const(0, d))
     if name == "polynomial" and flt:  # (x, a0, ..., aN), by Horner's rule
         acc = v[-1]
         for a in v[-2:0:-1]:
@@ -316,7 +323,7 @@ def _binary(name: str, dtype: Any, a: Any, b: Any) -> Any:
 
 
 _ELEMENTWISE = frozenset(_FLOAT_UNARY) | {
-    "eq", "ne", "lt", "le", "gt", "ge", "add", "mul", "sub", "div", "rem",
+    "eq", "ne", "lt", "le", "gt", "ge", "add", "add_any", "mul", "sub", "div", "rem",
     "max", "min", "clamp", "neg", "abs", "sign", "and", "or", "xor", "not",
     "shift_left", "shift_right_arithmetic", "shift_right_logical", "atan2",
     "pow", "integer_pow", "square", "is_finite", "round",
@@ -860,6 +867,10 @@ def _equation(eqn: Any, args: list[Any]) -> list[Any]:
         join = np.concatenate if name == "concatenate" else np.stack
         out = join(lanes, axis=int(axis))
         return [_reg(out.shape, dtype, list(out.ravel()))]
+    if name == "unstack":  # ``x, y, z = r``
+        r, axis = _materialize(args[0]), int(params["axis"])
+        pick = (slice(None),) * axis
+        return [_Reg(r.dtype, r.lanes[(*pick, k, ...)]) for k in range(r.shape[axis])]
     if name == "rev":
         r = _materialize(args[0])
         return [_Reg(r.dtype, np.flip(r.lanes, axis=tuple(params["dimensions"])))]

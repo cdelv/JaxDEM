@@ -242,10 +242,27 @@ def test_gpu_map_matches_vmap() -> None:
                 a.at[i % 3].apply(jnp.exp)[1] + ((a > 0.5) @ (a > 0.3)),
                 jnp.argmax(a.at[1].set(jnp.where(i % 2 == 0, jnp.nan, v))),
                 (1000 * u).astype(jnp.int8) + (-9 * u).astype(jnp.uint8) * 1.0,
+                # JAX 0.9.1 cannot compile ``math.absi`` on these dtypes.
+                jnp.abs((-90 * u).astype(jnp.int8)) * 1.0
+                + jnp.abs((-900 * u).astype(jnp.int16)),
                 # A zero divisor under a guard, and one without: XLA's ``x % 0``.
                 jnp.where(i % 7 != 0, i // (i % 7), -1) + jax.lax.rem(i, i % 5),
+                # Shifts by more than the width, constant and not: LLVM's poison.
+                jax.lax.shift_right_arithmetic(-i - 1, 70)
+                + jax.lax.shift_left(i, 70)
+                + ((i + 1) >> (i % 3 * 35)),
+                # ``max(+0, -0)`` is ``+0``, so the angle is ``+pi``.
+                jnp.arctan2(jnp.maximum(u - u, -(u - u)), -1.0),
             )
         )
+        p, q, r = a  # unpacking is its own primitive
+        elementwise = elementwise.at[0].add(p * q - r)
+
+        def energy(r: jax.Array) -> jax.Array:  # a ``scan`` under ``grad``
+            step = lambda c, k: (c + k * jnp.sum(r * r), None)  # noqa: E731
+            return jax.lax.scan(step, 0.0, jnp.arange(3.0))[0]
+
+        elementwise = elementwise.at[1:4].add(jax.grad(energy)(a))
 
         def neighbor(total: jax.Array, j: jax.Array) -> tuple[jax.Array, jax.Array]:
             far = lambda t: t + jnp.sum((x[j] - a) ** 2)  # noqa: E731
