@@ -105,19 +105,6 @@ Select hardware support (CPU, CUDA, TPU) through JAX's own extras.
 # domain when ``jax.jit`` traces the step, so a custom force law or a custom
 # domain gets a kernel too. The kernels work under ``jax.vmap``.
 #
-# The pure JAX implementation runs instead, with results that agree to rounding:
-#
-# * on CPU, TPU, ROCm and Metal backends,
-# * for the derivative passes of automatic differentiation, and under
-#   ``shard_map`` sharding,
-# * for a force law or a domain with an operation that has no kernel form, for
-#   example ``jnp.sort``, ``jnp.cumsum``, ``jnp.searchsorted``, ``jnp.interp``,
-#   ``float16`` or complex numbers, or an array of more than 64 values for one
-#   particle (to index a large table is fine).
-#
-# JaxDEM does not warn in the last case. To see whether your force law has a
-# kernel, compare the time of a step with the kernels on and off.
-#
 # To turn the kernels off, set the environment variable
 # ``JAXDEM_DISABLE_PALLAS=1`` before you start Python, or do it at run time:
 #
