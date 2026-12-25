@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from jax.custom_batching import custom_vmap
 from jax.typing import ArrayLike
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 import operator
@@ -31,22 +32,14 @@ import numpy as np
 from ...bonded_forces import BondedForceModel
 from ...colliders import Collider
 from ...colliders.neighbor_list import NeighborList
+from ...colliders._neighbor_cache import check_and_rebuild, forces as contact_forces
 from ...forces import ForceModel
-from ...forces.router import ForceRouter
-from ...forces.spring import DampedSpringForce
+from ...forces.cundall_strack import CundallStrackForce
 from ...forces.force_manager import EnergyFunction, ForceFunction
 from ...materials import Material, MaterialTable
 from ...state import State
 from ...system import System
-from ...utils.linalg import (
-    cross,
-    cross_3X3D_1X2D,
-    dot,
-    norm,
-    norm2,
-    unit,
-    unit_and_norm,
-)
+from ...utils.linalg import cross, cross_3X3D_1X2D, norm, norm2, unit
 from . import Environment
 from ._granulabot_magnets import magnetic_coefficient, magnetic_potential
 
@@ -331,17 +324,156 @@ _STALL, _DAMPING, _FRICTION = (
 _Y_MIN = jnp.min(_OFFSETS[:, 1] - _RADII)
 
 
+def _neighbor_collider(system: System) -> NeighborList:
+    """Require the cache topology used by the Granulabot contact kernels."""
+    collider = system.collider
+    if not isinstance(collider, NeighborList):
+        raise TypeError("Granulabot contact evaluation requires a NeighborList")
+    return collider
+
+
+def rebuild_status(
+    state: State, system: System
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Return geometry, cutoff, and whether cache maintenance may be needed.
+
+    Geometry changes must reach ``check_and_rebuild`` so it can account for
+    image motion before deciding whether the skin budget requires a rebuild.
+    """
+    col = _neighbor_collider(system)
+    metric = system.domain.search_geometry_snapshot()
+    if metric.shape != (state.dim + 3,):
+        raise ValueError(
+            f"Domain.search_geometry_snapshot() must have shape {(state.dim + 3,)}"
+        )
+    search_radii = system.force_model.search_radii(state, system)
+    cutoff = jnp.maximum(col.cutoff, 2 * jnp.max(search_radii, initial=0.0))
+    displacement = 2.0 * jnp.sqrt(jnp.max(norm2(state.pos - col.old_pos), initial=0.0))
+    needs_check = (
+        (displacement > col.skin_budget)
+        | (col.n_build_times == 0)
+        | col.invalidated
+        | jnp.any(metric != col.metric_snapshot)
+        | (cutoff != col.physical_cutoff_snapshot)
+        | (col.skin != col.skin_snapshot)
+    )
+    return metric, cutoff, needs_check
+
+
+# Keep a scalar outer condition after batching. Ordinary vmap executes both
+# branches of each environment's rebuild condition; sequential_vmap avoids that
+# work but serializes GPU launches. The outer condition skips the entire batch
+# search when all caches are valid, while rebuilds still run in parallel.
+_maintain_neighbors = custom_vmap(check_and_rebuild)
+
+
+@_maintain_neighbors.def_vmap
+def _batch_maintain_neighbors(
+    axis_size: int, in_batched: Sequence[object], state: State, system: System
+) -> tuple[System, object]:
+    # JAX reconstructs the input/output dataclass pytrees with boolean leaves
+    # for batching metadata; these masks are not numerical State/System values.
+    state, system = jax.tree.map(
+        lambda x, batched: (
+            x if batched else jnp.broadcast_to(x, (axis_size,) + jnp.shape(x))
+        ),
+        (state, system),
+        tuple(in_batched),
+    )
+    rebuild = jax.vmap(lambda s, sy: rebuild_status(s, sy)[2])(state, system)
+    updated = jax.lax.cond(
+        jnp.any(rebuild),
+        lambda args: jax.vmap(check_and_rebuild)(*args),
+        lambda args: args[1],
+        (state, system),
+    )
+    return updated, jax.tree.map(lambda _: True, updated)
+
+
+def _contact_evaluator(advance_history: bool) -> custom_vmap:
+    """Evaluate only the occupied prefix, retaining the full storage capacity."""
+
+    def evaluate(
+        state: State, system: System, batched: bool = False
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        col = _neighbor_collider(system)
+        capacity = col.neighbor_list.shape[-1]
+        compact = min(1024, capacity)
+        occupied = jnp.max(col.row_offsets[..., -1])
+        force_fn: Callable[[State, System], tuple[jax.Array, jax.Array, jax.Array]] = (
+            partial(contact_forces, advance_history=advance_history)
+        )
+        if batched:
+            force_fn = jax.vmap(force_fn)
+
+        def small(args: tuple[State, System]) -> tuple[jax.Array, jax.Array, jax.Array]:
+            s, sy = args
+            c = _neighbor_collider(sy)
+            compact_col = replace(
+                c,
+                neighbor_list=c.neighbor_list[..., :compact],
+                history=c.history[..., :compact, :],
+            )
+            f, t, h = force_fn(s, replace(sy, collider=compact_col))
+            if advance_history:
+                h = jnp.concatenate(
+                    (h, jnp.zeros_like(c.history[..., compact:, :])), axis=-2
+                )
+            else:
+                h = c.history
+            return f, t, h
+
+        def nonempty(
+            args: tuple[State, System],
+        ) -> tuple[jax.Array, jax.Array, jax.Array]:
+            return jax.lax.cond(
+                occupied <= compact, small, lambda pair: force_fn(*pair), args
+            )
+
+        def empty(args: tuple[State, System]) -> tuple[jax.Array, jax.Array, jax.Array]:
+            s, sy = args
+            history = _neighbor_collider(sy).history
+            return (
+                jnp.zeros_like(s.force),
+                jnp.zeros_like(s.torque),
+                jnp.zeros_like(history) if advance_history else history,
+            )
+
+        return jax.lax.cond(
+            occupied > 0,
+            nonempty,
+            empty,
+            (state, system),
+        )
+
+    @custom_vmap
+    def wrapped(state: State, system: System) -> tuple[jax.Array, jax.Array, jax.Array]:
+        return evaluate(state, system)
+
+    @wrapped.def_vmap
+    def batch(
+        axis_size: int, in_batched: Sequence[object], state: State, system: System
+    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], tuple[bool, bool, bool]]:
+        state, system = jax.tree.map(
+            lambda x, b: x if b else jnp.broadcast_to(x, (axis_size,) + jnp.shape(x)),
+            (state, system),
+            tuple(in_batched),
+        )
+        result = evaluate(state, system, batched=True)
+        return result, (True, True, True)
+
+    return wrapped
+
+
+_advance_contacts = _contact_evaluator(True)
+_evaluate_contacts = _contact_evaluator(False)
+
+
 @Collider.register("GranulabotNeighbors")
 @jax.tree_util.register_dataclass
 @dataclass(slots=True)
 class _Neighbors(NeighborList):
-    """Neighbor-list evaluation for Granulabot contact forces and history.
-
-    Substitutes rotor search radii during contact evaluation so standard
-    ``NeighborList`` (including the Pallas CSR kernels and dirty-replica
-    sub-batching) handles chassis/rotor contacts while preserving the physical
-    rotor radii on ``state.rad``.
-    """
+    """Neighbor-list evaluation for Granulabot contact forces and history."""
 
     @staticmethod
     @partial(jax.jit, static_argnames=("advance_history", "quasistatic"), inline=True)
@@ -352,16 +484,17 @@ class _Neighbors(NeighborList):
         advance_history: bool = True,
         quasistatic: bool = False,
     ) -> tuple[State, System]:
-        contact_state = replace(
-            state, rad=jnp.where(state.species_id == 0, state.rad, state._rad)
+        if quasistatic:
+            return NeighborList.compute_force(
+                state, system, advance_history=advance_history, quasistatic=True
+            )
+        system = _maintain_neighbors(state, system)
+        force, torque, history = (
+            _advance_contacts if advance_history else _evaluate_contacts
+        )(state, system)
+        return replace(state, force=force, torque=torque), replace(
+            system, collider=replace(_neighbor_collider(system), history=history)
         )
-        out_state, system = NeighborList.compute_force(
-            contact_state,
-            system,
-            advance_history=advance_history,
-            quasistatic=quasistatic,
-        )
-        return replace(out_state, rad=state.rad), system
 
     @staticmethod
     @jax.jit(inline=True)
@@ -398,7 +531,7 @@ class MagnetPairs(BondedForceModel):
             raise TypeError("Granulabot magnetic forces require a MagnetPairs model")
         i, j = model.pairs[:, 0], model.pairs[:, 1]
         rho = system.domain._displacement(pos[j], pos[i], system)
-        r = jnp.maximum(norm(rho), 1e-12)
+        r = jnp.sqrt(jnp.maximum(jnp.sum(rho * rho, axis=-1), 1e-24))
         c = magnetic_coefficient(r)
         f = (model.weights * c)[:, None] * rho
         return jnp.zeros_like(pos).at[j].add(f).at[i].add(-f), jnp.zeros_like(
@@ -419,7 +552,9 @@ class MagnetPairs(BondedForceModel):
         rho = system.domain._displacement(
             pos[self.pairs[:, 1]], pos[self.pairs[:, 0]], system
         )
-        u = magnetic_potential(jnp.maximum(norm(rho), 1e-12))
+        u = magnetic_potential(
+            jnp.sqrt(jnp.maximum(jnp.sum(rho * rho, axis=-1), 1e-24))
+        )
         return jnp.sum(self.weights * u)
 
     @staticmethod
@@ -466,8 +601,8 @@ class MagnetPairs(BondedForceModel):
 @ForceModel.register("GranulabotContacts")
 @jax.tree_util.register_dataclass
 @dataclass(slots=True)
-class _Contacts(DampedSpringForce):
-    """Normal damped springs with the existing body mask and rotor radii."""
+class _Contacts(CundallStrackForce):
+    """Frictional contacts involving a Granulabot body and its interaction radii."""
 
     def search_radii(self, state: State, system: System) -> jax.Array:
         return state._rad
@@ -491,7 +626,7 @@ class _Contacts(DampedSpringForce):
         advance_history: bool = True,
         quasistatic: bool = False,
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
-        f, t, h = DampedSpringForce.force(
+        f, t, h = CundallStrackForce.force(
             i,
             j,
             pos,
@@ -521,7 +656,7 @@ class _Contacts(DampedSpringForce):
         active = (state.clump_id[i] % 3 == 0) | (state.clump_id[j] % 3 == 0)
         return jnp.where(
             active,
-            DampedSpringForce.energy(
+            CundallStrackForce.energy(
                 i, j, pos, _Contacts._state(state), system, history
             ),
             0.0,
@@ -548,6 +683,29 @@ def _floor(pos: jax.Array, state: State, system: System) -> tuple[jax.Array, jax
     return force, cross(arm, force)
 
 
+def _radial(p: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+    delta = p[1:] - p[0]
+    radius = jnp.sqrt(jnp.maximum(jnp.sum(delta * delta, axis=-1), 1e-20))
+    normal = delta / radius[:, None]
+    j = (
+        jnp.zeros((2, 3, 2), dtype=p.dtype)
+        .at[:, 0]
+        .set(-normal)
+        .at[jnp.arange(2), jnp.arange(1, 3)]
+        .set(normal)
+    )
+    return j.reshape(2, 6), radius, normal
+
+
+def _solve2(a: jax.Array, b: jax.Array) -> jax.Array:
+    """Small positive-definite constraint solve, avoiding a batched LU kernel."""
+    determinant = a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0]
+    return (
+        jnp.stack((a[1, 1] * b[0] - a[0, 1] * b[1], a[0, 0] * b[1] - a[1, 0] * b[0]))
+        / determinant
+    )
+
+
 def _drive(
     p0: jax.Array,
     velocity: jax.Array,
@@ -559,69 +717,44 @@ def _drive(
     motor_speed_scale: ArrayLike = 1.0,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Two rigid orbits, implicit back-EMF/friction, equal chassis reaction."""
-    inv_m = 1.0 / mass
-    im0, im1, im2 = inv_m[0], inv_m[1], inv_m[2]
+    inv_mass = jnp.repeat(1 / mass, 2)
     # Project near the origin: subtracting two rounded world positions and
     # dividing their difference by a small dt amplifies float32 roundoff.
     origin = p0[0]
-    p = p0 - origin
-    correction = jnp.zeros_like(p)
+    local0 = p0 - origin
 
-    # Closed-form 2x2 Schur solve unrolled over 8 iterations fuses into a single
-    # GPU kernel instead of launching per-iteration scatter/pad/matmul kernels.
-    for _ in range(8):
-        delta_p = p[1:] - p[0]
-        normal, radius = unit_and_norm(delta_p)
-        radius = jnp.maximum(radius, 1e-10)
-        n0, n1 = normal[0], normal[1]
-        a00 = (im0 + im1) * norm2(n0)
-        a11 = (im0 + im2) * norm2(n1)
-        a01 = im0 * dot(n0, n1)
-        det = a00 * a11 - a01 * a01
-        b0, b1 = radius[0] - _ORBIT, radius[1] - _ORBIT
-        l0 = (a11 * b0 - a01 * b1) / det
-        l1 = (a00 * b1 - a01 * b0) / det
-        step_delta = jnp.stack(
-            (im0 * (l0 * n0 + l1 * n1), -im1 * l0 * n0, -im2 * l1 * n1), axis=0
-        )
-        p = p + step_delta
-        correction = correction + step_delta
+    def project(
+        _: int, carry: tuple[jax.Array, jax.Array]
+    ) -> tuple[jax.Array, jax.Array]:
+        p, correction = carry
+        j, radius, _normal = _radial(p)
+        impulse = _solve2((j * inv_mass) @ j.T, radius - _ORBIT)
+        delta = -(inv_mass * (j.T @ impulse)).reshape(3, 2)
+        return p + delta, correction + delta
 
-    v_lin = velocity + correction / dt
-    w_ch = omega[0, 0]
-    inv_i0 = 1.0 / inertia[0, 0]
-    delta_p = p[1:] - p[0]
-    normal, radius = unit_and_norm(delta_p)
-    radius = jnp.maximum(radius, 1e-10)
-    n0, n1 = normal[0], normal[1]
-    a00 = (im0 + im1) * norm2(n0)
-    a11 = (im0 + im2) * norm2(n1)
-    a01 = im0 * dot(n0, n1)
-    det = a00 * a11 - a01 * a01
-
-    jv0 = dot(n0, v_lin[1] - v_lin[0])
-    jv1 = dot(n1, v_lin[2] - v_lin[0])
-    l0 = (a11 * jv0 - a01 * jv1) / det
-    l1 = (a00 * jv1 - a01 * jv0) / det
-    v_lin = v_lin + jnp.stack(
-        (im0 * (l0 * n0 + l1 * n1), -im1 * l0 * n0, -im2 * l1 * n1), axis=0
+    p, correction = jax.lax.fori_loop(0, 8, project, (local0, jnp.zeros_like(local0)))
+    v = jnp.concatenate(((velocity + correction / dt).ravel(), omega[0]))
+    w = jnp.concatenate((inv_mass, 1 / inertia[0]))
+    j, radius, normal = _radial(p)
+    j = jnp.pad(j, ((0, 0), (0, 1)))
+    jw = j * w
+    a = jw @ j.T
+    v -= jw.T @ _solve2(a, j @ v)
+    tangent = jnp.stack((-normal[:, 1], normal[:, 0]), axis=-1) / radius[:, None]
+    b = (
+        jnp.zeros((2, 3, 2), dtype=p.dtype)
+        .at[:, 0]
+        .set(-tangent)
+        .at[jnp.arange(2), jnp.arange(1, 3)]
+        .set(tangent)
     )
-
+    b = jnp.pad(b.reshape(2, 6), ((0, 0), (0, 1))).at[:, -1].set(-1.0)
     # The passive joint has zero torque, damping and friction: its impulse is
     # exactly zero. Solve the sole active joint directly, preserving the orbit
     # constraints and equal/opposite chassis reaction without 64 iterations.
-    t0 = jnp.stack((-n0[1], n0[0])) / radius[0]
-    jwa0 = (im0 + im1) * dot(n0, t0)
-    jwa1 = im0 * dot(n1, t0)
-    u0 = (a11 * jwa0 - a01 * jwa1) / det
-    u1 = (a00 * jwa1 - a01 * jwa0) / det
-    resp0 = -im0 * t0 + im0 * (u0 * n0 + u1 * n1)
-    resp1 = im1 * t0 - im1 * u0 * n0
-    resp2 = -im2 * u1 * n1
-    resp_w = -inv_i0
-
-    mobility = dot(-t0, resp0) + dot(t0, resp1) - resp_w
-    free_speed = dot(t0, v_lin[1] - v_lin[0]) - w_ch
+    active = b[0]
+    response = w * active - jw.T @ _solve2(a, jw @ active)
+    mobility, free_speed = active @ response, active @ v
     trial = free_speed + mobility * dt * _STALL * voltage
     damping = _DAMPING / jnp.asarray(motor_speed_scale)
     speed = (
@@ -629,10 +762,8 @@ def _drive(
         * jnp.maximum(jnp.abs(trial) - mobility * dt * _FRICTION, 0.0)
         / (1 + mobility * dt * damping)
     )
-    impulse_scale = (speed - free_speed) / mobility
-    v_lin = v_lin + impulse_scale * jnp.stack((resp0, resp1, resp2), axis=0)
-    w_ch = w_ch + impulse_scale * resp_w
-    return p + origin, v_lin, omega.at[0, 0].set(w_ch)
+    v += response * ((speed - free_speed) / mobility)
+    return p + origin, v[:6].reshape(3, 2), omega.at[0, 0].set(v[-1])
 
 
 def _indices(n: int) -> jax.Array:
@@ -648,8 +779,8 @@ def _measure(env: Granulabot) -> tuple[jax.Array, jax.Array]:
         )
     )
     kinetic = 0.5 * jnp.sum(
-        state.mass[idx] * norm2(state.vel[idx])
-        + dot(state.inertia[idx], state.ang_vel[idx] ** 2),
+        state.mass[idx] * jnp.sum(state.vel[idx] ** 2, axis=-1)
+        + jnp.sum(state.inertia[idx] * state.ang_vel[idx] ** 2, axis=-1),
         axis=1,
     )
     return distance, kinetic
@@ -674,10 +805,6 @@ class Granulabot(Environment):
     2). This is a faster motor model, not a change in timestep or playback rate.
     ``neighbor_capacity`` controls the average contact-pair storage per particle;
     increase it if the collider reports overflow for unusually dense scenes.
-    ``contact_stiffness`` is the normal spring stiffness. The default 8000 matches
-    the former law for two radius-0.04 beads. Smaller bead pairs become stiffer.
-    ``contact_restitution`` sets normal restitution. Contacts have no tangential friction
-    or history. The floor keeps its separate friction law.
     """
 
     env_params: dict[str, jax.Array]
@@ -692,11 +819,9 @@ class Granulabot(Environment):
         max_steps: int = 100000,
         ke_weight: float = 0.1,
         attraction_mag: float = 0.25,
-        dt: float = 0.00025,
+        dt: float = 0.0005,
         neighbor_capacity: int = 32,
         motor_speed_scale: float = 2.0,
-        contact_stiffness: float = 8000.0,
-        contact_restitution: float = 0.88,
     ) -> Granulabot:
         if isinstance(num_gears, bool) or int(num_gears) != num_gears or num_gears < 1:
             raise ValueError("num_gears must be a positive integer")
@@ -707,10 +832,6 @@ class Granulabot(Environment):
             )
         if not np.isfinite(dt) or dt <= 0:
             raise ValueError("dt must be finite and positive")
-        if not np.isfinite(contact_stiffness) or contact_stiffness <= 0:
-            raise ValueError("contact_stiffness must be finite and positive")
-        if not np.isfinite(contact_restitution) or not 0 <= contact_restitution <= 1:
-            raise ValueError("contact_restitution must be finite and between zero and one")
         if not np.isfinite(motor_speed_scale) or motor_speed_scale <= 0:
             raise ValueError("motor_speed_scale must be finite and positive")
         if int(neighbor_capacity) != neighbor_capacity or neighbor_capacity < 1:
@@ -735,8 +856,6 @@ class Granulabot(Environment):
             prev_dist=jnp.zeros(n),
             prev_ke=jnp.zeros(n),
             motor_speed_scale=jnp.asarray(motor_speed_scale),
-            contact_stiffness=jnp.asarray(contact_stiffness),
-            contact_restitution=jnp.asarray(contact_restitution),
         )
         return cls(
             state=state,
@@ -779,7 +898,6 @@ class Granulabot(Environment):
             rad=jnp.tile(jnp.concatenate((_RADII, jnp.full(2, 0.25))), n),
             _rad=jnp.full(n * _STRIDE, _SEARCH),
             clump_id=cid,
-            species_id=(cid % 3 != 0).astype(int),
             volume=jnp.tile(
                 jnp.concatenate((jnp.full(_N, _AREA), jnp.full(2, jnp.pi * 0.25**2))), n
             ),
@@ -795,15 +913,7 @@ class Granulabot(Environment):
             )[:, None],
         )
         material = Material.create(
-            "elasticfrict",
-            density=1 / _AREA,
-            young=params["contact_stiffness"],
-            poisson=0.3,
-            mu=0.0,
-            e=params["contact_restitution"],
-        )
-        contact_law = ForceRouter.from_dict(
-            2, {(0, 0): DampedSpringForce(), (0, 1): DampedSpringForce()}
+            "elasticfrict", density=1 / _AREA, young=2e5, poisson=0.3, mu=0.1, e=0.88
         )
         system = System.create(
             state=env.state,
@@ -812,7 +922,7 @@ class Granulabot(Environment):
             domain_kw=dict(box_size=box, anchor=jnp.zeros(2)),
             force_manager_kw=dict(gravity=[0.0, -1.0], force_functions=(_floor,)),
             mat_table=MaterialTable.from_materials([material]),
-            force_model=contact_law,
+            force_model_type="GranulabotContacts",
             bonded_force_model=env.system.bonded_force_model,
             collider_type="GranulabotNeighbors",
             collider_kw=dict(
@@ -911,13 +1021,15 @@ class Granulabot(Environment):
         # local spin quaternion of a freely rotating cylindrical magnet.
         orbit = s.pos_c[robot_idx[:, 1:]] - centers[:, None]
         relative_velocity = s.vel[robot_idx[:, 1:]] - s.vel[idx, None]
-        orbit_unit, orbit_radius = unit_and_norm(orbit)
-        radius2 = jnp.maximum(orbit_radius * orbit_radius, 1e-20)
-        orbital_speed = cross(orbit, relative_velocity)[..., 0] / radius2
+        radius2 = jnp.maximum(jnp.sum(orbit * orbit, axis=-1), 1e-20)
+        orbital_speed = (
+            orbit[..., 0] * relative_velocity[..., 1]
+            - orbit[..., 1] * relative_velocity[..., 0]
+        ) / radius2
         motor_speed = orbital_speed - s.ang_vel[idx]
         internal = jnp.concatenate(
             (
-                orbit_unit.reshape(env.num_gears, 4),
+                (orbit / jnp.sqrt(radius2)[..., None]).reshape(env.num_gears, 4),
                 motor_speed * (_DAMPING / (_STALL * p["motor_speed_scale"])),
                 p["voltage"][:, None],
             ),

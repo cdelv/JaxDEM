@@ -44,13 +44,13 @@ def frictional_wall_force(
 
     """
     k = 2e5
-    mu = 1.0
+    mu = 0.4
     restitution = 0.6
     n = jnp.array([0.0, 0.0, 1.0])
     p = jnp.array([0.0, 0.0, 0.0])
 
     # Normal force
-    dist = dot(pos - p, n) - state.rad
+    dist = jnp.dot(pos - p, n) - state.rad
     penetration = jnp.minimum(0.0, dist)
     force_n = (-k * penetration)[..., None] * n
 
@@ -178,7 +178,7 @@ class SingleRoller(Environment):
             raise ValueError("action_alpha must be in [0, 1]")
         dim = 3
         N = 1
-        state = State.create(pos=jnp.zeros((N, dim)), only_spheres=True)
+        state = State.create(pos=jnp.zeros((N, dim)))
         system = System.create(state.shape, collider_type=None)
 
         env_params = {
@@ -247,7 +247,7 @@ class SingleRoller(Environment):
         objective = objective.at[:, 2].set(rad_val)
         env.env_params["objective"] = objective
         rad = rad_val * jnp.ones(N)
-        env.state = State.create(pos=pos, rad=rad, mass=jnp.ones(N), only_spheres=True)
+        env.state = State.create(pos=pos, rad=rad, mass=jnp.ones(N))
         env.system = System.create(
             env.state.shape,
             dt=2e-3,

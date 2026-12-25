@@ -190,7 +190,6 @@ class ThreeGears(Environment):
             collider_kw={
                 "state": env.state,
                 "cutoff": 2 * jnp.max(env.state.rad),
-                "skin": 0.03,
                 "max_neighbors": min(64, env.state.N),
                 "secondary_collider_kw": {"search_range": 1},
             },
@@ -230,6 +229,19 @@ class ThreeGears(Environment):
         action = action.reshape(env.max_num_agents, *env.action_space_shape)
         env.env_params["action"] = action
 
+        action_torque = action[env.state.clump_id]
+        env.system = env.system.force_manager.add_torque(
+            env.state,
+            env.system,
+            action_torque - env.env_params["friction"] * env.state.ang_vel,
+        )
+        env.system = env.system.force_manager.add_force(
+            env.state,
+            env.system,
+            -env.env_params["friction"] * env.state.vel,
+            is_com=True,
+        )
+
         # Pairwise attraction between all gears.
         idx = _clump_first_indices(env.state, n)
         centers = env.state.pos_c[idx]  # (n, 2)
@@ -241,14 +253,9 @@ class ThreeGears(Environment):
         C = env.env_params["attraction_mag"] * (2.0 * rr) ** 3
         F_mag = (C / dist**3) * (dist < 3.0 * rr)
         F_per_gear = -jnp.sum(F_mag[..., None] * unit(pair), axis=1)
-        friction = env.env_params["friction"]
-        com_force = F_per_gear - friction * env.state.vel[idx]
-        com_torque = action - friction * env.state.ang_vel[idx]
-        env.system = env.system.force_manager.add_force_at(
-            env.state, env.system, com_force, idx, is_com=True
-        )
-        env.system = env.system.force_manager.add_torque_at(
-            env.state, env.system, com_torque, idx
+        F_attraction = F_per_gear[env.state.clump_id]
+        env.system = env.system.force_manager.add_force(
+            env.state, env.system, F_attraction, is_com=True
         )
 
         env.state, env.system = env.system.step(env.state, env.system)

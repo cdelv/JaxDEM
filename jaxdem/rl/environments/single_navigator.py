@@ -114,7 +114,7 @@ class SingleNavigator(Environment):
         if not 0.0 <= action_alpha <= 1.0:
             raise ValueError("action_alpha must be in [0, 1]")
         N = 1
-        state = State.create(pos=jnp.zeros((N, dim)), only_spheres=True)
+        state = State.create(pos=jnp.zeros((N, dim)))
         system = System.create(
             state.shape, rotation_integrator_type=None, collider_type=None
         )
@@ -184,7 +184,7 @@ class SingleNavigator(Environment):
         )
         env.env_params["objective"] = objective
         rad = rad * jnp.ones(N)
-        env.state = State.create(pos=pos, rad=rad, mass=jnp.ones(N), only_spheres=True)
+        env.state = State.create(pos=pos, rad=rad, mass=jnp.ones(N))
         env.system = System.create(
             env.state.shape,
             dt=2e-3,

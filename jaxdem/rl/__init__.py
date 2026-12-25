@@ -10,12 +10,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-try:
-    import distrax as _distrax  # noqa: F401
-    import flax as _flax  # noqa: F401
-except ModuleNotFoundError as exc:
-    raise ImportError("jaxdem.rl requires pip install 'JaxDEM[rl]'.") from exc
-
 from .environments import Environment
 from .env_wrappers import (
     PufferEnvWrapper,

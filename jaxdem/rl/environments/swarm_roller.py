@@ -10,7 +10,7 @@ from jax.typing import ArrayLike
 
 from dataclasses import dataclass
 from functools import partial
-from math import exp, isfinite
+from math import isfinite
 
 from ...material_matchmakers import MaterialMatchmaker
 from ...materials import Material, MaterialTable
@@ -18,14 +18,7 @@ from ...state import State
 from ...system import System
 from ...utils import cross_lidar_2d, lidar_2d
 from . import Environment
-from ._swarm import (
-    CAPTURE_PROFILES,
-    DEFAULT_CAPTURE_PROFILE,
-    coverage_shaping_reward,
-    exact_any_target_potential,
-    filter_objectives,
-    shared_potential,
-)
+from ._swarm import filter_objectives, shared_potential
 from .single_roller import frictional_wall_force
 
 
@@ -136,20 +129,50 @@ def _sample_padding_ring_3d(
 @jax.tree_util.register_dataclass
 @dataclass(slots=True)
 class SwarmRoller(Environment):
-    r"""Multi-agent coverage with torque-controlled rolling spheres.
+    r"""Cooperative objective coverage with torque-controlled rolling spheres.
 
-    The default potential uses exact agent and target coordinates during training.
-    Local observations keep their existing sensor filters.
-    Each peer uses its own radius for a quartic claim.
-    Each observer excludes its own claim.
-    The largest peer claim sets the target vacancy.
-    The observer takes the largest vacancy-weighted capture and search score across all targets.
-    The domain supplies every displacement, including periodic images.
-    The search has no sensor cutoff.
-    The capture profile sets the radial capture function.
-    The local kernel retains the historical LiDAR approximation.
+    Objectives are unassigned points on a jittered grid at floor height;
+    agents spawn in the surrounding padding ring. Reward and objective/peer
+    LiDAR semantics match :class:`SwarmNavigator <jaxdem.rl.environments.swarm_navigator.SwarmNavigator>`. Rolling dynamics match
+    :class:`MultiRoller <jaxdem.rl.environments.multi_roller.MultiRoller>`: gravity, frictional contact with the :math:`z=0`
+    floor, normal spring particle contacts, and the naive all-pairs collider.
+    No tangential particle-contact history is stored.
 
-    Rolling dynamics retain gravity, frictional floor contact, and torque smoothing.
+    Each physics step smooths the requested torque:
+
+    .. math::
+
+       \mathbf{u}_{i,t}=\alpha\mathbf{a}_{i,t}
+           +(1-\alpha)\mathbf{u}_{i,t-1},\qquad
+       \boldsymbol{\tau}_{i,t}=\mathbf{u}_{i,t}-\mu\boldsymbol{\omega}_{i,t},
+       \qquad \mathbf{f}_{i,t}=-\mu\mathbf{v}_{i,t}.
+
+    ``action_alpha`` sets :math:`\alpha` (default 0.22); ``friction`` sets
+    :math:`\mu`. The previous applied torque belongs to the immediately
+    preceding physics step, independent of checkpoints. Reset initializes it
+    to zero. A constant request completes 99 percent of its transition in
+    19 physics steps with the default smoothing coefficient.
+
+    The shared coverage potential and per-action reward are
+
+    .. math::
+
+       \Phi_i(s)=\max_{k\in V_i}(w_{ik}B(d_{ik}))
+           +\eta\sum_{k\in V_i}w_{ik}P(d_{ik}/a_i),\qquad
+       r_{i,t}=\Phi_i(s_{t+1})-\Phi_i(s_{\mathrm{checkpoint}}).
+
+    Here :math:`a_i` is the particle radius, :math:`B(d)=\exp[-(d/(1.5a_i))^4]`,
+    and :math:`w_{ik}=1/(1+C_{ik})` shares objective value with locally
+    estimated peer claims. :meth:`reward` documents the approach potential
+    :math:`P`, claim estimate :math:`C`, parameters, and references. Empty
+    scans give zero potential. There is no separate occupancy bonus or
+    kinetic-energy term. Agent and objective counts may differ.
+
+    By default, observations hide objectives below half the LiDAR range if
+    another detected agent is estimated to cover them. Goals within the
+    observer's own radius remain visible. Reward always uses the raw scans.
+    ``prev_potential`` stores only the action-start baseline; current LiDAR
+    readings are computed from live state without persistent sensor caches.
 
     Notes
     -----
@@ -174,7 +197,7 @@ class SwarmRoller(Environment):
     With ``dt=0.002`` and ``skip_frames=49``, a policy action spans 50 physics
     steps (0.1 seconds). :func:`jaxdem.utils.advance_action <jaxdem.utils.environment.advance_action>` checkpoints once
     before these steps; reward is read before the next checkpoint or reset.
-    Reset and unchanged states give zero default reward. Methods describe one
+    Reset and unchanged states give zero reward. Methods describe one
     environment; use ``jax.vmap`` for independent batches.
 
     Examples
@@ -197,15 +220,6 @@ class SwarmRoller(Environment):
     num_objectives: int = jax.tree.static()
     """Number of objectives sampled per environment."""
 
-    potential_kernel: str = jax.tree.static(default="exact")
-    """Select exact geometry or the historical local LiDAR potential."""
-
-    capture_profile: str = jax.tree.static(default=DEFAULT_CAPTURE_PROFILE)
-    """Select the radial capture profile for the exact potential."""
-
-    reward_mode: str = jax.tree.static(default="potential_difference")
-    """Select a potential difference or the explicit coverage-shaping reward."""
-
     @classmethod
     @partial(jax.named_call, name="SwarmRoller.Create")
     def Create(
@@ -225,13 +239,6 @@ class SwarmRoller(Environment):
         attraction_decay: float = 1 / 3,
         sharing_range: float = 1.5,
         hide_occupied_objectives: bool = True,
-        *,
-        potential_kernel: str = "exact",
-        capture_profile: str = DEFAULT_CAPTURE_PROFILE,
-        reward_mode: str = "potential_difference",
-        reward_gamma: float = exp(-0.001),
-        shaping_scale: float = 0.1,
-        team_weight: float = 0.5,
     ) -> SwarmRoller:
         r"""Create a swarm roller with shared objective value and filtered LiDAR.
 
@@ -260,7 +267,7 @@ class SwarmRoller(Environment):
         n_lidar_rays : int
             Number of angular LiDAR bins spanning :math:`[-\pi, \pi)`.
         attraction_coeff : float
-            Nonnegative search weight, default 0.1. The local kernel sums approach values.
+            Nonnegative weight of the summed approach potential, default 0.1.
             Peer claims reduce both approach and settling values. Zero
             disables only the approach term.
         attraction_constant, attraction_quadratic : float
@@ -278,19 +285,6 @@ class SwarmRoller(Environment):
             A hidden reading becomes zero; farther goals behind it are not
             revealed. Applies only to observations, never reward or checkpoints.
             Set to False to recover the unfiltered observation.
-
-        potential_kernel : {"exact", "local"}
-            The default exact potential uses all target coordinates during training.
-            The local option retains the historical LiDAR potential.
-        capture_profile : str
-            Radial capture for the exact kernel. See ``CAPTURE_PROFILES``.
-            The search uses ``lidar_range`` as a length without a cutoff.
-            The exact kernel ignores legacy attraction-shape and sharing controls.
-        reward_mode : {"potential_difference", "coverage_shaping"}
-            Keep the default potential difference or select the study reward.
-        reward_gamma, shaping_scale, team_weight : float
-            Discount, shaping scale, and task mixing weight for coverage shaping.
-            Defaults are exp(-0.001), 0.1, and 0.5.
 
         Returns
         -------
@@ -314,18 +308,6 @@ class SwarmRoller(Environment):
         """
         if not 0.0 <= action_alpha <= 1.0:
             raise ValueError("action_alpha must be in [0, 1]")
-        if potential_kernel not in ("exact", "local"):
-            raise ValueError("potential_kernel must be 'exact' or 'local'")
-        if capture_profile not in CAPTURE_PROFILES:
-            raise ValueError(f"Unknown capture_profile: {capture_profile}")
-        if reward_mode not in ("potential_difference", "coverage_shaping"):
-            raise ValueError("Unknown reward_mode")
-        if not isfinite(reward_gamma) or not 0 < reward_gamma <= 1:
-            raise ValueError("reward_gamma must be finite and in (0, 1]")
-        if not isfinite(shaping_scale) or shaping_scale < 0:
-            raise ValueError("shaping_scale must be finite and nonnegative")
-        if not isfinite(team_weight) or not 0 <= team_weight <= 1:
-            raise ValueError("team_weight must be finite and in [0, 1]")
         if not isfinite(attraction_coeff) or attraction_coeff < 0:
             raise ValueError("attraction_coeff must be finite and nonnegative")
         for name, value in (
@@ -342,7 +324,7 @@ class SwarmRoller(Environment):
                 raise ValueError(f"{name} must be finite and positive")
         dim = 3
         n_obj = int(num_objectives)
-        state = State.create(pos=jnp.zeros((int(N), dim)), only_spheres=True)
+        state = State.create(pos=jnp.zeros((int(N), dim)))
         env_params = {
             "objective": jnp.zeros((n_obj, dim)),
             "box_size": jnp.asarray(box_size, dtype=float),
@@ -362,22 +344,12 @@ class SwarmRoller(Environment):
             ),
             "prev_potential": jnp.zeros(int(N)),
         }
-        if reward_mode == "coverage_shaping":
-            env_params.update(
-                reward_gamma=jnp.asarray(reward_gamma),
-                shaping_scale=jnp.asarray(shaping_scale),
-                team_weight=jnp.asarray(team_weight),
-                reward_step_count=jnp.asarray(0, jnp.int32),
-            )
         return cls(
             state=state,
             system=System.create(state.shape),
             env_params=env_params,
             n_lidar_rays=int(n_lidar_rays),
             num_objectives=n_obj,
-            potential_kernel=potential_kernel,
-            capture_profile=capture_profile,
-            reward_mode=reward_mode,
         )
 
     @staticmethod
@@ -425,9 +397,7 @@ class SwarmRoller(Environment):
             key_obj, env.num_objectives, box, gap, rad
         )
         pos = _sample_padding_ring_3d(key_pos, int(N), box_s, padding, gap, rad)
-        env.state = State.create(
-            pos=pos, rad=rad * jnp.ones(N), mass=jnp.ones(N), only_spheres=True
-        )
+        env.state = State.create(pos=pos, rad=rad * jnp.ones(N), mass=jnp.ones(N))
 
         matcher = MaterialMatchmaker.create("harmonic")
         mat_table = MaterialTable.from_materials(
@@ -513,16 +483,28 @@ class SwarmRoller(Environment):
     @jax.jit(inline=True)
     @partial(jax.named_call, name="SwarmRoller._potential")
     def _potential(env: SwarmRoller) -> jax.Array:
-        r"""Read the configured potential without changing its checkpoint.
+        """Evaluate the shared per-agent potential using raw live scans.
 
-        The exact kernel uses full domain geometry and each peer's radius.
-        The local kernel uses raw LiDAR before the observation filter.
-        No objectives gives a zero vector with one entry per agent.
+        Parameters
+        ----------
+        env : SwarmRoller
+            Current environment with reward coefficients in ``env_params``.
+
+        Returns
+        -------
+        jax.Array
+            Potential values of shape ``(N,)``. No objectives, or no valid
+            objective returns for an agent, gives zero for that agent.
+
+        Notes
+        -----
+        Peer claims are estimated by comparing all pairs of objective and
+        peer bins, including across angular boundaries. The observation
+        mask does not affect these scans. This method neither subtracts nor
+        updates ``prev_potential``; see :meth:`reward` for all formulas.
         """
         if env.num_objectives == 0:
             return jnp.zeros_like(env.state.rad)
-        if env.potential_kernel == "exact":
-            return exact_any_target_potential(env)
         peers, objectives, peer_ids = SwarmRoller._sense(env)
         return shared_potential(objectives, peers, peer_ids, env)
 
@@ -530,11 +512,11 @@ class SwarmRoller(Environment):
     @jax.jit(inline=True)
     @partial(jax.named_call, name="SwarmRoller.checkpoint")
     def checkpoint(env: SwarmRoller, action: jax.Array) -> Environment:
-        r"""Save the configured potential at the start of a policy action.
+        """Save the LiDAR-derived potential at the start of a policy action.
 
         Physics steps preserve this potential through all skipped frames.
         The baseline is independent of ``action``. Read reward before the
-        next checkpoint or reset replaces it. Unchanged states give zero default reward.
+        next checkpoint or reset replaces it. Unchanged states give zero reward.
 
         Parameters
         ----------
@@ -553,8 +535,6 @@ class SwarmRoller(Environment):
             applied torque is preserved independently.
         """
         env.env_params["prev_potential"] = SwarmRoller._potential(env)
-        if env.reward_mode == "coverage_shaping":
-            env.env_params["reward_step_count"] = env.system.step_count
         return env
 
     @staticmethod
@@ -639,14 +619,14 @@ class SwarmRoller(Environment):
 
         Every objective bin is compared with every peer bin. Own goals within
         one radius and readings at or beyond half range remain visible.
-        Hidden readings become zero without revealing occluded goals.
-        Observation filters do not change the exact training coordinates.
-        The local potential option reads raw scans.
-        Angular quantization and hidden peers can cause occupancy errors;
-        this observation filter is not an exact global coverage test.
+        Hidden readings become zero without revealing occluded goals. Reward
+        retains the raw scans. Angular quantization and hidden peers can cause
+        occupancy errors; this is not an exact global coverage test.
 
-        The half-range mask and own-goal exception are local observation rules.
-        Their effect on a policy needs separate evaluation.
+        The half-range mask and own-goal exception were developed for this
+        environment's experiments. The congestion-game and reward-shaping
+        references in :meth:`reward` motivate the reward, not this observation
+        filter, and do not guarantee that discarding observations is harmless.
         """
         lidar, lidar_obj, peer_ids = SwarmRoller._sense(env)
         lr = env.env_params["lidar_range"]
@@ -665,26 +645,121 @@ class SwarmRoller(Environment):
     @jax.jit(inline=True)
     @partial(jax.named_call, name="SwarmRoller.reward")
     def reward(env: SwarmRoller) -> jax.Array:
-        r"""Read the configured reward at the action endpoint.
+        r"""Return the action-start difference in the shared coverage potential.
 
-        The default reward is the endpoint potential minus the action-start potential.
-        The explicit coverage-shaping mode adds a task reward and discounted potential shaping.
-        The task combines distinct matching coverage and local capture credit with equal default weights.
-        True termination sets the endpoint potential to zero.
-        Time-limit truncation retains the endpoint potential for bootstrapping.
-        No accepted physics step gives zero reward in coverage-shaping mode.
-        Read reward before the next checkpoint or reset.
-        The default reward and the study reward are different contracts.
+        Parameters
+        ----------
+        env : SwarmRoller
+            Environment at the endpoint of the action interval, with
+            ``prev_potential`` captured by :meth:`checkpoint` or :meth:`reset`.
 
-        The coverage-shaping defaults are gamma=exp(-0.001), shaping_scale=0.1,
-        and team_weight=0.5. Its task term uses maximum matching across targets.
-        Local credit divides each covered edge by its row and column degrees.
-        These training values do not change the local policy observations.
+        Returns
+        -------
+        jax.Array
+            Per-agent rewards of shape ``(N,)``. Positive values indicate
+            increased potential; negative values indicate decreased potential.
+            Reading reward does not update the baseline or physical state.
+
+        Notes
+        -----
+        Reward uses raw objective detections regardless of the observation
+        mask. It is evaluated over the complete action interval, not summed
+        once per skipped physics frame. There is no separate occupancy bonus.
+
+        Normalized goal distance is :math:`x=d/a_i`,
+        where :math:`a_i` is the observing agent's radius. Attraction strength
+        and its integrated potential are
+
+        .. math::
+
+           A(x)=(c+bx^2)e^{-\lambda x},\qquad
+           P(x)=e^{-\lambda x}\left[\frac{c}{\lambda}
+             +b\left(\frac{x^2}{\lambda}+\frac{2x}{\lambda^2}
+             +\frac{2}{\lambda^3}\right)\right],\qquad -P'(x)=A(x).
+
+        ``attraction_constant``, ``attraction_quadratic``, and
+        ``attraction_decay`` set :math:`c,b,\lambda`. Defaults 0.01, 0.02,
+        and 1/3 place the strength peak near 5.92 radii; strength at two radii
+        is about 47 percent of the peak. The potential itself is monotone.
+
+        The potential estimates peer claims on each visible
+        objective from all pairs of objective and peer LiDAR bins:
+
+        .. math::
+
+           \begin{aligned}
+           C_{ik} &= \sum_{q\in Q_i}
+               \exp\!\left[-\left(\frac{\widehat\delta_{ikq}}{\rho a_i}\right)^4\right],
+               \\
+           w_{ik} &= \frac{1}{1+C_{ik}}, \\
+           B_{ik} &= \exp\!\left[-\left(\frac{d_{ik}}{1.5a_i}\right)^4\right], \\
+           \Phi_i &= \max_{k\in V_i}(w_{ik}B_{ik})
+                    +\eta\sum_{k\in V_i}w_{ik}P(d_{ik}/a_i), \\
+           r_{i,t} &= \Phi_i(s_{t+1})-\Phi_i(s_{\mathrm{checkpoint}}).
+           \end{aligned}
+
+        ``sharing_range`` sets :math:`\rho` (default 1.5) and
+        ``attraction_coeff`` sets :math:`\eta` (default 0.1). The denominator
+        includes one prospective claim for self, so arrival never suppresses
+        the agent's own value. An objective with no detected claimants has
+        full value; :math:`n-1` unit peer claims divide both terms by :math:`n`.
+        Settling uses the best shared score, rather than an unweighted nearest
+        goal or a sum of nearby settling bonuses. All weights are positive;
+        there is no contact penalty or negative attraction.
+
+        This approximates equal sharing in a congestion game (Rosenthal,
+        1973; see References). Soft counts, angular quantization,
+        occlusion, approach shaping, and discounted physical motion do not
+        inherit the discrete game's full-coverage equilibrium guarantee.
+        Empty scans have zero potential. No claim assignments are stored.
+
+        Potential-based reward shaping is studied by Ng, Harada, and Russell
+        (1999), with a stochastic-game extension by Lu, Schwartz, and Givigi
+        (2011); see References. Their invariance results
+        concern adding :math:`\gamma\Phi_i(s')-\Phi_i(s)` to an existing reward,
+        with suitable terminal conditions. Here the undiscounted difference
+        is itself the reward; for :math:`\gamma<1` it is not the discount-correct
+        shaping term. These results do not guarantee coverage or convergence,
+        nor do they apply to the observation filter.
+
+        Separation for objective bin :math:`k` and valid peer bin :math:`q`
+        uses bin-center angles:
+
+        .. math::
+
+           \widehat{\delta}_{ikq}^2=\max\!\left(
+               d_{ik}^2+d_{iq}^2-2d_{ik}d_{iq}\cos(\theta_k-\theta_q),0\right).
+
+        All bin pairs are compared, including across the angular wraparound.
+        Walls, self IDs, and empty peer bins contribute zero. No peer positions
+        or other agents' objective scans are used. A wall can hide a peer in
+        its bin, and bin-center directions approximate the true bearing.
+        :math:`V_i` contains nonempty raw objective bins; empty scans have zero
+        potential, including goals exactly at sensor range. Setting
+        ``attraction_coeff=0`` retains only the best shared settling value.
+
+        Reset and unchanged states give zero reward to floating-point
+        precision. Undiscounted action rewards telescope across contiguous
+        intervals with matching endpoint checkpoints and fixed parameters;
+        episode resets begin a new baseline.
+
+        References
+        ----------
+        Rosenthal, R. W. (1973). "A class of games possessing pure-strategy
+        Nash equilibria." International Journal of Game Theory, 2, 65-67.
+        https://doi.org/10.1007/BF01737559
+
+        Ng, A. Y., Harada, D., and Russell, S. (1999). "Policy invariance
+        under reward transformations: Theory and application to reward
+        shaping." Proceedings of ICML, 278-287.
+        https://ai.stanford.edu/~ang/papers/shaping-icml99.pdf
+
+        Lu, X., Schwartz, H. M., and Givigi, S. N. (2011). "Policy invariance
+        under reward transformations for general-sum stochastic games."
+        Journal of Artificial Intelligence Research, 41, 397-406.
+        https://doi.org/10.1613/jair.3384
         """
-        potential = SwarmRoller._potential(env)
-        if env.reward_mode == "coverage_shaping":
-            return coverage_shaping_reward(env, potential)
-        return potential - env.env_params["prev_potential"]
+        return SwarmRoller._potential(env) - env.env_params["prev_potential"]
 
     @staticmethod
     @jax.jit(inline=True)

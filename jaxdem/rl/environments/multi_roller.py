@@ -201,7 +201,7 @@ class MultiRoller(Environment):
         if not isfinite(kinetic_energy_scale) or kinetic_energy_scale <= 0:
             raise ValueError("kinetic_energy_scale must be finite and positive")
         dim = 3
-        state = State.create(pos=jnp.zeros((N, dim)), only_spheres=True)
+        state = State.create(pos=jnp.zeros((N, dim)))
         system = System.create(state.shape)
 
         env_params = {
@@ -268,9 +268,7 @@ class MultiRoller(Environment):
         env.env_params["objective"] = objective[perm]
         env.env_params["permutation"] = perm
 
-        env.state = State.create(
-            pos=pos, rad=rad * jnp.ones(N), mass=jnp.ones(N), only_spheres=True
-        )
+        env.state = State.create(pos=pos, rad=rad * jnp.ones(N), mass=jnp.ones(N))
 
         matcher = MaterialMatchmaker.create("harmonic")
         mat_table = MaterialTable.from_materials(

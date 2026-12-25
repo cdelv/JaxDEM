@@ -17,13 +17,12 @@ from typing import Tuple
 from ...materials import Material, MaterialTable
 from ...state import State
 from ...system import System
-from ...utils import lidar_2d
+from ...utils import lidar_2d, thermal
 from ...utils.linalg import (
     cross,
     cross_3X3D_1X2D,
     dot,
     norm,
-    norm2,
     unit,
     unit_and_norm,
 )
@@ -385,10 +384,12 @@ def _measure(
     delta = system.domain.displacement(pos_c, env_params["objective"], system)
     curr_dist = norm(delta)
 
-    # Rigid clumps replicate total mass, inertia, and COM velocities on every member.
-    curr_ke = 0.5 * (
-        state.mass[idx] * norm2(state.vel[idx])
-        + dot(state.ang_vel[idx], state.inertia[idx] * state.ang_vel[idx])
+    ke_total = thermal.compute_translational_kinetic_energy_per_particle(
+        state
+    ) + thermal.compute_rotational_kinetic_energy_per_particle(state)
+    cid = state.clump_id
+    curr_ke = jnp.stack(
+        [jnp.sum(jnp.where(cid == i, ke_total, 0.0)) for i in range(int(n))]
     )
     return curr_dist, curr_ke
 
@@ -409,8 +410,7 @@ class TwoGears(Environment):
     Gear i targets level i, bottom to top, at a random shared x. All gears
     start on the floor and attract peers within three body radii. Actions
     are externally scaled torques; viscous drag acts on translation and
-    rotation. Gear contacts use normal damped springs without contact history
-    or tangential friction; the floor supplies friction separately.
+    rotation. Gear contacts use Cundall--Strack friction.
 
     Observations follow MultiNavigator: objective direction, displacement
     clipped to [-3, 3], COM velocity, angular velocity, and normalized
@@ -445,9 +445,6 @@ class TwoGears(Environment):
         n_lidar_rays: int = 16,
         kinetic_energy_coeff: float = 0.0,
         kinetic_energy_scale: float = 1.0,
-        dt: float = 0.00025,
-        contact_stiffness: float = 8000.0,
-        contact_restitution: float = 0.88,
     ) -> TwoGears:
         """Create a tower environment; call reset before use.
 
@@ -456,10 +453,6 @@ class TwoGears(Environment):
         friction damps linear and angular motion. attraction_mag is the
         pair force at a center distance of two body radii. Actions remain
         raw torques, with their magnitude controlled externally.
-        The default timestep is 2.5e-4. contact_stiffness sets the normal
-        spring stiffness, and contact_restitution sets the normal restitution.
-        The default stiffness 8000 matches the former frictional law for
-        two radius-0.04 beads. Smaller bead pairs become stiffer.
 
         lidar_range is a center-to-center or center-to-wall distance.
         n_lidar_rays sets the number of angular bins. kinetic_energy_coeff
@@ -479,13 +472,9 @@ class TwoGears(Environment):
         for name, value in (
             ("lidar_range", lidar_range),
             ("kinetic_energy_scale", kinetic_energy_scale),
-            ("dt", dt),
-            ("contact_stiffness", contact_stiffness),
         ):
             if not isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
-        if not isfinite(contact_restitution) or not 0 <= contact_restitution <= 1:
-            raise ValueError("contact_restitution must be finite and between zero and one")
         n = int(num_gears)
         # This spawn bound also fits the tower above the floor at y=1.
         minimum_box = 2.0 * _outer_radius * (n + 1)
@@ -495,7 +484,7 @@ class TwoGears(Environment):
                 f"to fit {n} gears and their tower"
             )
         state = State.create(pos=jnp.zeros((n * N, 2)))
-        system = System.create(state.shape, dt=dt)
+        system = System.create(state.shape)
 
         env_params = {
             "box_size": jnp.asarray(box_size, dtype=float),
@@ -505,8 +494,6 @@ class TwoGears(Environment):
             "lidar_range": jnp.asarray(lidar_range, dtype=float),
             "kinetic_energy_coeff": jnp.asarray(kinetic_energy_coeff, dtype=float),
             "kinetic_energy_scale": jnp.asarray(kinetic_energy_scale, dtype=float),
-            "contact_stiffness": jnp.asarray(contact_stiffness, dtype=float),
-            "contact_restitution": jnp.asarray(contact_restitution, dtype=float),
             "objective": jnp.zeros((n, 2)),
             "prev_dist": jnp.zeros((n,)),
             "prev_potential": jnp.zeros((n,)),
@@ -557,17 +544,11 @@ class TwoGears(Environment):
         )
 
         mat = Material.create(
-            "elasticfrict",
-            density=1.0 / volume,
-            young=env.env_params["contact_stiffness"],
-            poisson=0.3,
-            mu=0.0,
-            e=env.env_params["contact_restitution"],
+            "elasticfrict", density=1.0 / volume, young=2e5, poisson=0.3, mu=0.1, e=0.88
         )
-        system = System.create(
+        env.system = System.create(
             env.state.shape,
-            # Several stiff sphere contacts can engage simultaneously.
-            dt=env.system.dt,
+            dt=2e-3,
             domain_type="reflect",
             domain_kw={"box_size": box, "anchor": jnp.zeros(2)},
             force_manager_kw={
@@ -575,17 +556,15 @@ class TwoGears(Environment):
                 "force_functions": (frictional_floor_force,),
             },
             mat_table=MaterialTable.from_materials([mat]),
-            force_model_type="damped_spring",
+            force_model_type="cundallstrack",
             collider_type="NeighborList",
             collider_kw={
                 "state": env.state,
                 "cutoff": 2 * jnp.max(env.state.rad),
-                "skin": 0.03,
                 "max_neighbors": min(12, env.state.N),
                 "secondary_collider_kw": {"search_range": 1},
             },
         )
-        env.system = replace(system, minimizer=env.system.minimizer)
         env.state, env.system = System.initialize(env.state, env.system)
         return TwoGears.checkpoint(env, jnp.zeros((n, 1)))
 
@@ -595,6 +574,19 @@ class TwoGears(Environment):
     def step(env: TwoGears, action: jax.Array) -> Environment:
         """Apply torque, drag and pair attraction, preserving reward history."""
         action = action.reshape(env.max_num_agents, *env.action_space_shape)
+        action_torque = action[env.state.clump_id]
+        env.system = env.system.force_manager.add_torque(
+            env.state,
+            env.system,
+            action_torque - env.env_params["friction"] * env.state.ang_vel,
+        )
+        env.system = env.system.force_manager.add_force(
+            env.state,
+            env.system,
+            -env.env_params["friction"] * env.state.vel,
+            is_com=True,
+        )
+
         idx = _clump_first_indices(env.state, env.num_gears)
         centers = env.state.pos_c[idx]
         pair = env.system.domain.displacement(
@@ -606,17 +598,9 @@ class TwoGears(Environment):
         )
         coefficient = env.env_params["attraction_mag"] * (2.0 * rr) ** 3
         magnitude = (coefficient / dist**3) * (dist < 3.0 * rr)
-        attraction = -jnp.sum(magnitude[..., None] * unit(pair), axis=1)
-        friction = env.env_params["friction"]
-        # Apply total per-gear COM force and torque on one representative sphere per
-        # clump to avoid per-step bincount and 260-way atomic contention in segment_sum.
-        com_force = attraction - friction * env.state.vel[idx]
-        com_torque = action - friction * env.state.ang_vel[idx]
-        env.system = env.system.force_manager.add_force_at(
-            env.state, env.system, com_force, idx, is_com=True
-        )
-        env.system = env.system.force_manager.add_torque_at(
-            env.state, env.system, com_torque, idx
+        force = -jnp.sum(magnitude[..., None] * unit(pair), axis=1)
+        env.system = env.system.force_manager.add_force(
+            env.state, env.system, force[env.state.clump_id], is_com=True
         )
         env.state, env.system = env.system.step(env.state, env.system)
         return env
@@ -676,7 +660,7 @@ class TwoGears(Environment):
         )
         lr = env.env_params["lidar_range"]
         _, _, lidar, _, _ = lidar_2d(
-            State.create(pos=centers, only_spheres=True),
+            State.create(pos=centers),
             sensing_system,
             lr,
             env.n_lidar_rays,
