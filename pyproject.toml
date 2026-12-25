@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "JaxDEM"
-version = "0.1.0"
+version = "1.0.0"
 description = "Easy to use and blazing fast JAX-based library for high-performance 2D/3D Discrete Element Method (DEM) simulations."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -24,7 +24,7 @@ keywords = [
     "differentiable-physics",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
@@ -56,14 +56,8 @@ rl = [
     "flax>=0.12.0",
     "distrax",
     "tqdm",
-    "tensorboard",
     "tensorboardX>=2.6",
 ]
-puffer = [
-    "JaxDEM[rl]",
-    "pufferlib>=4.0",
-]
-
 docs = [
     "JaxDEM[io,rl]",
     "matplotlib",
@@ -72,7 +66,7 @@ docs = [
     "pydata-sphinx-theme==0.20.0",
     "sphinx-gallery==0.21.0",
 ]
-test = ["JaxDEM[io,rl]", "pytest>=8", "mypy>=1.19", "build>=1.2"]
+test = ["JaxDEM[io,rl]", "tensorboard", "pytest>=8", "mypy>=1.19", "build>=1.2"]
 
 all = ["JaxDEM[io,rl]"]
 dev = ["JaxDEM[io,rl,docs,test]"]

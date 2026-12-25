@@ -27,6 +27,10 @@ jobs:
           python -m pip install --upgrade pip build twine
           python -m build
           twine check --strict dist/*
+      - name: Check that every extra resolves
+        run: |
+          WHEEL=$(ls dist/*.whl)
+          python -m pip install --dry-run --ignore-installed --quiet "$WHEEL[io,rl,docs,test]"
       - name: Smoke-test core-only wheel install
         env:
           JAX_PLATFORMS: cpu

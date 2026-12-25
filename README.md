@@ -23,11 +23,11 @@ A particle in JaxDEM is one of four kinds, in 2D or 3D:
 - A **deformable particle** is a body that changes its shape. Its surface is a mesh of nodes. Springs between the nodes resist stretch, hinges resist bending, and it could conserve its volume. A cloth, a sheet of paper, a cell and a soft capsule are deformable particles.
 - A **mesh** is a surface made of flat triangles, or of line segments in 2D. Use it for a wall or a body with flat faces and sharp edges, such as the glass of an hourglass. A sphere touches the face, the edge or the corner of a triangle. A closed mesh is also a rigid body: a polyhedron, or with a larger thickness a polyhedron with round edges (a spheropolyhedron).
 
-JaxDEM runs on every backend that JAX supports: CPU, GPU and TPU. We tune and measure JaxDEM on NVIDIA GPUs with CUDA. JaxDEM also runs on a TPU, but we did not optimize it for that hardware, so do not expect the same performance there. AMD and Metal backeds were not tested rigurosly either. 
+JaxDEM runs on every backend that JAX supports: CPU, GPU and TPU. We tune and measure JaxDEM on NVIDIA GPUs with CUDA. JaxDEM also runs on a TPU, but we did not optimize it for that hardware, so do not expect the same performance there. We did not test the AMD and Metal backends fully.
 
 ## Gallery
 
-Each animation is a JaxDEM simulation. The line below each one gives the size of the run and its run time and thruput (N*steps/time [s]). The Timings section at the end has the details of the machine. The script for each animation is in [`demos`](https://github.com/cdelv/JaxDEM/tree/main/demos).
+Each animation is a JaxDEM simulation. The line below each one gives the size of the run and its run time and throughput (N*steps/time [s]). The Timings section at the end has the details of the machine. The script for each animation is in [`demos`](https://github.com/cdelv/JaxDEM/tree/main/demos).
 
 <table class="readme-gallery">
 <tr>
