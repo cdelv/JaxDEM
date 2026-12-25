@@ -10,7 +10,7 @@ from jax.typing import ArrayLike
 
 from dataclasses import dataclass
 from functools import partial
-from math import isfinite
+from math import exp, isfinite
 from numbers import Integral
 
 from ...material_matchmakers import MaterialMatchmaker
@@ -19,7 +19,15 @@ from ...state import State
 from ...system import System
 from ...utils import cross_lidar_2d, cross_lidar_3d, lidar_2d, lidar_3d
 from . import Environment
-from ._swarm import filter_objectives, shared_potential, vacant_objective_lidar
+from ._swarm import (
+    CAPTURE_PROFILES,
+    DEFAULT_CAPTURE_PROFILE,
+    coverage_shaping_reward,
+    exact_any_target_potential,
+    filter_objectives,
+    shared_potential,
+    vacant_objective_lidar,
+)
 
 
 def _sensor_dimensions(dim: object, n_lidar_elevation: object) -> tuple[int, int]:
@@ -177,39 +185,19 @@ def _sample_padding_shell_3d(
 @jax.tree_util.register_dataclass
 @dataclass(slots=True)
 class SwarmNavigator(Environment):
-    r"""Multi-agent cooperative objective coverage with local sensing.
+    r"""Multi-agent coverage with force-controlled spheres.
 
-    Each agent controls a force vector that acts on a sphere in a reflective
-    2-D or 3-D box. Each step adds viscous drag ``-friction * vel``.
-    Objectives lie on a jittered grid inside the box; agents spawn in its
-    padding ring or shell. Observations read live objective and agent/wall
-    LiDAR. By default, observations hide nearby objectives estimated
-    to be covered by another agent, preserving the observing agent's own goal.
-    Reward still uses the unfiltered scans and shares value among nearby claimants,
-    combining flat settling with a wider approach potential. Local objective and
-    agent/wall LiDAR estimate peer-to-objective distances across every pair of
-    angular bins.
-    ``prev_potential`` holds the action-start potential, captured once by
-    ``checkpoint`` and preserved through all physics steps.
-    Reset initializes this baseline. Only the historical potential is stored;
-    current sensor values are computed when observations or rewards are read.
-
-    The shared potential combines the best settling value with
-    the summed approach value of visible objectives:
-
-    .. math::
-
-       \Phi_i(s)=\max_{k\in V_i}\bigl(w_{ik}B(d_{ik})\bigr)
-           +\eta\sum_{k\in V_i}w_{ik}P(d_{ik}/a_i),\qquad
-       r_{i,t}=\Phi_i(s_{t+1})-\Phi_i(s_{\mathrm{checkpoint}}).
-
-    Here :math:`a_i` is the particle radius, :math:`V_i` contains raw
-    objective detections, :math:`B(d)=\exp[-(d/(1.5a_i))^4]`, and
-    :math:`w_{ik}=1/(1+C_{ik})` shares value with estimated peer claims
-    :math:`C_{ik}`. See :meth:`reward` for the approach potential and references.
-    Objectives have no assigned owners; "own goal" in the observation filter
-    means a detected goal within the observing agent's radius. Agent and
-    objective counts may differ.
+    The default potential uses exact agent and target coordinates during training.
+    Local observations keep their existing sensor filters.
+    Each peer uses its own radius for a quartic claim.
+    Each observer excludes its own claim.
+    The largest peer claim sets the target vacancy.
+    The observer takes the largest vacancy-weighted capture and search score across all targets.
+    The domain supplies every displacement, including periodic images.
+    The search has no sensor cutoff.
+    The capture profile sets the radial capture function.
+    The local kernel retains the historical LiDAR approximation.
+    The approach kernel controls only that local option.
 
     Notes
     -----
@@ -266,6 +254,15 @@ class SwarmNavigator(Environment):
     approach_kernel: str = jax.tree.static(default="legacy")
     """Select the original attraction or an opt-in raised-cosine approach."""
 
+    potential_kernel: str = jax.tree.static(default="exact")
+    """Select exact geometry or the historical local LiDAR potential."""
+
+    capture_profile: str = jax.tree.static(default=DEFAULT_CAPTURE_PROFILE)
+    """Select the radial capture profile for the exact potential."""
+
+    reward_mode: str = jax.tree.static(default="potential_difference")
+    """Select a potential difference or the explicit coverage-shaping reward."""
+
     @classmethod
     @partial(jax.named_call, name="SwarmNavigator.Create")
     def Create(
@@ -290,6 +287,12 @@ class SwarmNavigator(Environment):
         vacancy_aware_lidar: bool = False,
         approach_kernel: str = "legacy",
         occupancy_radius_scale: float = 1.2,
+        potential_kernel: str | None = None,
+        capture_profile: str = DEFAULT_CAPTURE_PROFILE,
+        reward_mode: str = "potential_difference",
+        reward_gamma: float = exp(-0.001),
+        shaping_scale: float = 0.1,
+        team_weight: float = 0.5,
     ) -> SwarmNavigator:
         r"""Create a swarm navigator environment.
 
@@ -313,7 +316,7 @@ class SwarmNavigator(Environment):
         n_lidar_rays : int
             Number of angular LiDAR bins spanning :math:`[-\pi, \pi)`.
         attraction_coeff : float
-            Nonnegative weight of the summed approach potential, default 0.1.
+            Nonnegative search weight, default 0.1. The local kernel sums approach values.
             Peer claims reduce both approach and settling values. Zero
             disables only the approach term.
         attraction_constant, attraction_quadratic : float
@@ -338,7 +341,7 @@ class SwarmNavigator(Environment):
             peers before nearest-per-bin reduction, revealing farther vacant
             goals in the same bin. Preserve goals covered by the observer.
             Requires all goal and peer detections within the observer's LiDAR
-            range before binning; rewards still use the original raw scans.
+            range before binning; the potential kernel controls the training reward geometry.
             ``hide_occupied_objectives=False`` disables either occupancy mask.
         dim : int
             Spatial dimension, either 2 (default) or 3. Three-dimensional
@@ -357,6 +360,20 @@ class SwarmNavigator(Environment):
             Positive peer-to-objective masking tolerance in observing-agent
             radii, default 1.2. Set to 1.0 for the original cutoff. Applies to
             the default post-bin mask only, not ``vacancy_aware_lidar``.
+
+        potential_kernel : {"exact", "local"}
+            The default exact potential uses all target coordinates during training.
+            The local option retains the historical LiDAR potential.
+            An explicit cosine approach keeps the local kernel when this option is omitted.
+        capture_profile : str
+            Radial capture for the exact kernel. See ``CAPTURE_PROFILES``.
+            The search uses ``lidar_range`` as a length without a cutoff.
+            The exact kernel ignores legacy attraction-shape and sharing controls.
+        reward_mode : {"potential_difference", "coverage_shaping"}
+            Keep the default potential difference or select the study reward.
+        reward_gamma, shaping_scale, team_weight : float
+            Discount, shaping scale, and task mixing weight for coverage shaping.
+            Defaults are exp(-0.001), 0.1, and 0.5.
 
         Returns
         -------
@@ -382,6 +399,20 @@ class SwarmNavigator(Environment):
         """
         if approach_kernel not in ("legacy", "cosine"):
             raise ValueError("approach_kernel must be 'legacy' or 'cosine'")
+        if potential_kernel is None:
+            potential_kernel = "local" if approach_kernel == "cosine" else "exact"
+        if potential_kernel not in ("exact", "local"):
+            raise ValueError("potential_kernel must be 'exact' or 'local'")
+        if capture_profile not in CAPTURE_PROFILES:
+            raise ValueError(f"Unknown capture_profile: {capture_profile}")
+        if reward_mode not in ("potential_difference", "coverage_shaping"):
+            raise ValueError("Unknown reward_mode")
+        if not isfinite(reward_gamma) or not 0 < reward_gamma <= 1:
+            raise ValueError("reward_gamma must be finite and in (0, 1]")
+        if not isfinite(shaping_scale) or shaping_scale < 0:
+            raise ValueError("shaping_scale must be finite and nonnegative")
+        if not isfinite(team_weight) or not 0 <= team_weight <= 1:
+            raise ValueError("team_weight must be finite and in [0, 1]")
         if not isfinite(attraction_coeff) or attraction_coeff < 0:
             raise ValueError("attraction_coeff must be finite and nonnegative")
         for name, value in (
@@ -399,7 +430,7 @@ class SwarmNavigator(Environment):
                 raise ValueError(f"{name} must be finite and positive")
         dim, n_lidar_elevation = _sensor_dimensions(dim, n_lidar_elevation)
         n_obj = int(num_objectives)
-        state = State.create(pos=jnp.zeros((int(N), dim)))
+        state = State.create(pos=jnp.zeros((int(N), dim)), only_spheres=True)
         env_params = {
             "objective": jnp.zeros((n_obj, dim)),
             "box_size": jnp.asarray(box_size, dtype=float),
@@ -418,6 +449,13 @@ class SwarmNavigator(Environment):
             ),
             "prev_potential": jnp.zeros(int(N)),
         }
+        if reward_mode == "coverage_shaping":
+            env_params.update(
+                reward_gamma=jnp.asarray(reward_gamma),
+                shaping_scale=jnp.asarray(shaping_scale),
+                team_weight=jnp.asarray(team_weight),
+                reward_step_count=jnp.asarray(0, jnp.int32),
+            )
         return cls(
             state=state,
             system=System.create(state.shape, rotation_integrator_type=None),
@@ -427,6 +465,9 @@ class SwarmNavigator(Environment):
             num_objectives=n_obj,
             vacancy_aware_lidar=bool(vacancy_aware_lidar),
             approach_kernel=approach_kernel,
+            potential_kernel=potential_kernel,
+            capture_profile=capture_profile,
+            reward_mode=reward_mode,
         )
 
     @staticmethod
@@ -476,7 +517,7 @@ class SwarmNavigator(Environment):
             pos = _sample_padding_shell_3d(key_pos, int(N), box_s, padding, gap)
         else:
             pos = _sample_padding_ring(key_pos, int(N), box_s, padding, gap)
-        env.state = State.create(pos=pos, rad=rad * jnp.ones(N))
+        env.state = State.create(pos=pos, rad=rad * jnp.ones(N), only_spheres=True)
 
         matcher = MaterialMatchmaker.create("linear")
         mat_table = MaterialTable.from_materials(
@@ -575,28 +616,16 @@ class SwarmNavigator(Environment):
     @jax.jit(inline=True)
     @partial(jax.named_call, name="SwarmNavigator._potential")
     def _potential(env: SwarmNavigator) -> jax.Array:
-        """Evaluate the shared per-agent potential using raw live scans.
+        r"""Read the configured potential without changing its checkpoint.
 
-        Parameters
-        ----------
-        env : SwarmNavigator
-            Current environment with reward coefficients in ``env_params``.
-
-        Returns
-        -------
-        jax.Array
-            Potential values of shape ``(N,)``. No objectives, or no valid
-            objective returns for an agent, gives zero for that agent.
-
-        Notes
-        -----
-        Peer claims are estimated by comparing all pairs of objective and
-        peer bins, including across angular boundaries. The observation
-        mask does not affect these scans. This method neither subtracts nor
-        updates ``prev_potential``; see :meth:`reward` for all formulas.
+        The exact kernel uses full domain geometry and each peer's radius.
+        The local kernel uses raw LiDAR before the observation filter.
+        No objectives gives a zero vector with one entry per agent.
         """
         if env.num_objectives == 0:
             return jnp.zeros_like(env.state.rad)
+        if env.potential_kernel == "exact":
+            return exact_any_target_potential(env)
         peers, objectives, peer_ids = SwarmNavigator._sense(env)
         return shared_potential(
             objectives,
@@ -611,11 +640,11 @@ class SwarmNavigator(Environment):
     @jax.jit(inline=True)
     @partial(jax.named_call, name="SwarmNavigator.checkpoint")
     def checkpoint(env: SwarmNavigator, action: jax.Array) -> Environment:
-        """Save the LiDAR-derived potential at the start of a policy action.
+        r"""Save the configured potential at the start of a policy action.
 
         Physics steps preserve this potential through all skipped frames.
         The baseline is independent of ``action``. Read reward before the
-        next checkpoint or reset replaces it. Unchanged states give zero reward.
+        next checkpoint or reset replaces it. Unchanged states give zero default reward.
 
         Parameters
         ----------
@@ -633,6 +662,8 @@ class SwarmNavigator(Environment):
             and observations are not advanced.
         """
         env.env_params["prev_potential"] = SwarmNavigator._potential(env)
+        if env.reward_mode == "coverage_shaping":
+            env.env_params["reward_step_count"] = env.system.step_count
         return env
 
     @staticmethod
@@ -726,16 +757,16 @@ class SwarmNavigator(Environment):
 
         Every objective bin is compared with every peer bin. Own goals within
         one radius and readings at or beyond half range remain visible.
-        Hidden readings become zero without revealing occluded goals. Reward
-        retains the raw scans. Angular quantization and hidden peers can cause
-        occupancy errors; this is not an exact global coverage test.
+        Hidden readings become zero without revealing occluded goals.
+        Observation filters do not change the exact training coordinates.
+        The local potential option reads raw scans.
+        Angular quantization and hidden peers can cause occupancy errors;
+        this observation filter is not an exact global coverage test.
         In 3-D, the cosine is the dot product of spherical bin-center unit
         directions, including elevation.
 
-        The half-range mask and own-goal exception were developed for this
-        environment's experiments. The congestion-game and reward-shaping
-        references in :meth:`reward` motivate the reward, not this observation
-        filter, and do not guarantee that discarding observations is harmless.
+        The half-range mask and own-goal exception are local observation rules.
+        Their effect on a policy needs separate evaluation.
 
         With ``vacancy_aware_lidar=True``, occupied objectives are removed
         before nearest-per-bin reduction over all local detections instead.
@@ -774,135 +805,26 @@ class SwarmNavigator(Environment):
     @jax.jit(inline=True)
     @partial(jax.named_call, name="SwarmNavigator.reward")
     def reward(env: SwarmNavigator) -> jax.Array:
-        r"""Return the action-start difference in the shared coverage potential.
+        r"""Read the configured reward at the action endpoint.
 
-        Parameters
-        ----------
-        env : SwarmNavigator
-            Environment at the endpoint of the action interval, with
-            ``prev_potential`` captured by :meth:`checkpoint` or :meth:`reset`.
+        The default reward is the endpoint potential minus the action-start potential.
+        The explicit coverage-shaping mode adds a task reward and discounted potential shaping.
+        The task combines distinct matching coverage and local capture credit with equal default weights.
+        True termination sets the endpoint potential to zero.
+        Time-limit truncation retains the endpoint potential for bootstrapping.
+        No accepted physics step gives zero reward in coverage-shaping mode.
+        Read reward before the next checkpoint or reset.
+        The default reward and the study reward are different contracts.
 
-        Returns
-        -------
-        jax.Array
-            Per-agent rewards of shape ``(N,)``. Positive values indicate
-            increased potential; negative values indicate decreased potential.
-            Reading reward does not update the baseline or physical state.
-
-        Notes
-        -----
-        Reward uses raw objective detections regardless of the observation
-        mask. It is evaluated over the complete action interval, not summed
-        once per skipped physics frame. There is no separate occupancy bonus.
-
-        Normalized goal distance is :math:`x=d/a_i`,
-        where :math:`a_i` is the observing agent's radius. Attraction strength
-        and its integrated potential are
-
-        .. math::
-
-           A(x)=(c+bx^2)e^{-\lambda x},\qquad
-           P(x)=e^{-\lambda x}\left[\frac{c}{\lambda}
-             +b\left(\frac{x^2}{\lambda}+\frac{2x}{\lambda^2}
-             +\frac{2}{\lambda^3}\right)\right],\qquad -P'(x)=A(x).
-
-        ``attraction_constant``, ``attraction_quadratic``, and
-        ``attraction_decay`` set :math:`c,b,\lambda`. Defaults 0.01, 0.02,
-        and 1/3 place the strength peak near 5.92 radii; strength at two radii
-        is about 47 percent of the peak. The potential itself is monotone.
-
-        With ``approach_kernel="cosine"``, replace this approach potential
-        by :math:`H(d)=(1+\cos(\pi d/L))/2` for visible goals, where :math:`L`
-        is the sensor range. Its value and slope vanish at :math:`L`, and
-        the three attraction-shape controls have no effect on it. Settling,
-        soft claim sharing, attraction weight, and reward timing are unchanged.
-        This scalar potential adapts the exploration kernel of Sun et al.
-        (2023), rather than implementing their mean-shift velocity controller.
-
-        The potential estimates peer claims on each visible
-        objective from all pairs of objective and peer LiDAR bins:
-
-        .. math::
-
-           \begin{aligned}
-           C_{ik} &= \sum_{q\in Q_i}
-               \exp\!\left[-\left(\frac{\widehat\delta_{ikq}}{\rho a_i}\right)^4\right],
-               \\
-           w_{ik} &= \frac{1}{1+C_{ik}}, \\
-           B_{ik} &= \exp\!\left[-\left(\frac{d_{ik}}{1.5a_i}\right)^4\right], \\
-           \Phi_i &= \max_{k\in V_i}(w_{ik}B_{ik})
-                    +\eta\sum_{k\in V_i}w_{ik}P(d_{ik}/a_i), \\
-           r_{i,t} &= \Phi_i(s_{t+1})-\Phi_i(s_{\mathrm{checkpoint}}).
-           \end{aligned}
-
-        ``sharing_range`` sets :math:`\rho` (default 1.5) and
-        ``attraction_coeff`` sets :math:`\eta` (default 0.1). The denominator
-        includes one prospective claim for self, so arrival never suppresses
-        the agent's own value. An objective with no detected claimants has
-        full value; :math:`n-1` unit peer claims divide both terms by :math:`n`.
-        Settling uses the best shared score, rather than an unweighted nearest
-        goal or a sum of nearby settling bonuses. All weights are positive;
-        there is no contact penalty or negative attraction.
-
-        This approximates equal sharing in a congestion game (Rosenthal,
-        1973; see References). Soft counts, angular quantization,
-        occlusion, approach shaping, and discounted physical motion do not
-        inherit the discrete game's full-coverage equilibrium guarantee.
-        Empty scans have zero potential. No claim assignments are stored.
-
-        Potential-based reward shaping is studied by Ng, Harada, and Russell
-        (1999), with a stochastic-game extension by Lu, Schwartz, and Givigi
-        (2011); see References. Their invariance results
-        concern adding :math:`\gamma\Phi_i(s')-\Phi_i(s)` to an existing reward,
-        with suitable terminal conditions. Here the undiscounted difference
-        is itself the reward; for :math:`\gamma<1` it is not the discount-correct
-        shaping term. These results do not guarantee coverage or convergence,
-        nor do they apply to the observation filter.
-
-        Separation for objective bin :math:`k` and valid peer bin :math:`q`
-        uses bin-center angles:
-
-        .. math::
-
-           \widehat{\delta}_{ikq}^2=\max\!\left(
-               d_{ik}^2+d_{iq}^2-2d_{ik}d_{iq}\cos(\theta_k-\theta_q),0\right).
-
-        All bin pairs are compared, including across the angular wraparound.
-        In 3-D, spherical bin-center direction dot products replace the
-        planar cosine and account for both azimuth and elevation.
-        Walls, self IDs, and empty peer bins contribute zero. No peer positions
-        or other agents' objective scans are used. A wall can hide a peer in
-        its bin, and bin-center directions approximate the true bearing.
-        :math:`V_i` contains nonempty raw objective bins; empty scans have zero
-        potential, including goals exactly at sensor range. Setting
-        ``attraction_coeff=0`` retains only the best shared settling value.
-
-        Reset and unchanged states give zero reward to floating-point
-        precision. Undiscounted action rewards telescope across contiguous
-        intervals with matching endpoint checkpoints and fixed parameters;
-        episode resets begin a new baseline.
-
-        References
-        ----------
-        Sun, G. et al. (2023). "Mean-shift exploration in shape assembly of
-        robot swarms." Nature Communications, 14, 3476.
-        https://doi.org/10.1038/s41467-023-39251-5
-
-        Rosenthal, R. W. (1973). "A class of games possessing pure-strategy
-        Nash equilibria." International Journal of Game Theory, 2, 65-67.
-        https://doi.org/10.1007/BF01737559
-
-        Ng, A. Y., Harada, D., and Russell, S. (1999). "Policy invariance
-        under reward transformations: Theory and application to reward
-        shaping." Proceedings of ICML, 278-287.
-        https://ai.stanford.edu/~ang/papers/shaping-icml99.pdf
-
-        Lu, X., Schwartz, H. M., and Givigi, S. N. (2011). "Policy invariance
-        under reward transformations for general-sum stochastic games."
-        Journal of Artificial Intelligence Research, 41, 397-406.
-        https://doi.org/10.1613/jair.3384
+        The coverage-shaping defaults are gamma=exp(-0.001), shaping_scale=0.1,
+        and team_weight=0.5. Its task term uses maximum matching across targets.
+        Local credit divides each covered edge by its row and column degrees.
+        These training values do not change the local policy observations.
         """
-        return SwarmNavigator._potential(env) - env.env_params["prev_potential"]
+        potential = SwarmNavigator._potential(env)
+        if env.reward_mode == "coverage_shaping":
+            return coverage_shaping_reward(env, potential)
+        return potential - env.env_params["prev_potential"]
 
     @staticmethod
     @jax.jit(inline=True)

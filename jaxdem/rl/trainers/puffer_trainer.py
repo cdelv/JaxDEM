@@ -35,8 +35,8 @@ from ..environments import Environment
 _PUFFERLIB_INSTALL_HINT = (
     "PufferLib (>=4.0) is an optional dependency required only by "
     "`jaxdem.rl.trainers.puffer_trainer` and `jaxdem.rl.trainers.protein_sweep`. "
-    "Install it with `pip install git+https://github.com/PufferAI/PufferLib.git@4.0` "
-    "(or `pip install 'pufferlib>=4.0'`)."
+    "PyPI does not have it yet. Install it with "
+    "`pip install git+https://github.com/PufferAI/PufferLib.git@4.0`."
 )
 
 

@@ -219,7 +219,7 @@ class MultiNavigator(Environment):
             raise ValueError("dim must be 2 or 3")
         if n_lidar_elevation < 1:
             raise ValueError("n_lidar_elevation must be positive")
-        state = State.create(pos=jnp.zeros((N, dim)))
+        state = State.create(pos=jnp.zeros((N, dim)), only_spheres=True)
         system = System.create(state.shape, rotation_integrator_type=None)
 
         env_params = {
@@ -285,7 +285,7 @@ class MultiNavigator(Environment):
         perm = jax.random.permutation(key_shuffle, jnp.arange(N, dtype=int))
         env.env_params["objective"] = objective[perm]
         env.env_params["permutation"] = perm
-        env.state = State.create(pos=pos, rad=rad * jnp.ones(N))
+        env.state = State.create(pos=pos, rad=rad * jnp.ones(N), only_spheres=True)
 
         matcher = MaterialMatchmaker.create("harmonic")
         mat_table = MaterialTable.from_materials(
