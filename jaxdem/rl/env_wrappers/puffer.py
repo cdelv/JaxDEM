@@ -151,6 +151,8 @@ class PufferEnvWrapper:
         self._metrics = _RolloutMetrics.zeros(
             num_envs, self.max_num_agents, self._device
         )
+        #: 1.0 for each agent that was active in the last step, else 0.0.
+        self.agent_mask: jax.Array = jnp.ones(self.total_agents, dtype=jnp.float32)
 
         total_agents = self.total_agents
         obs_size = self.obs_size
@@ -188,6 +190,7 @@ class PufferEnvWrapper:
             jax.Array,
             jax.Array,
             _RolloutMetrics,
+            jax.Array,
         ]:
             rng_key, reset_root = jax.random.split(rng_key)
             if is_discrete:
@@ -259,6 +262,7 @@ class PufferEnvWrapper:
                 trunc_flat,
                 rng_key,
                 next_metrics,
+                agent_mask.astype(jnp.float32).reshape(total_agents),
             )
 
         self._jit_reset = _jit_reset
@@ -292,6 +296,7 @@ class PufferEnvWrapper:
             trunc,
             self._key,
             self._metrics,
+            self.agent_mask,
         ) = self._jit_step(self._vec_env, actions, self._key, self._metrics)
         return obs, rew, term, trunc
 
@@ -321,7 +326,9 @@ class PufferEnvWrapper:
         steps_i = int(steps)
         return {
             "episodes": float(episodes),
-            "episode_return": float(ret_sum) / episodes if episodes > 0 else float("nan"),
+            "episode_return": float(ret_sum) / episodes
+            if episodes > 0
+            else float("nan"),
             "active_return": float(cur_ep_mean),
             "step_reward": float(step_rew_sum) / max(steps_i, 1),
         }

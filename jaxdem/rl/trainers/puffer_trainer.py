@@ -35,8 +35,8 @@ from ..environments import Environment
 _PUFFERLIB_INSTALL_HINT = (
     "PufferLib (>=4.0) is an optional dependency required only by "
     "`jaxdem.rl.trainers.puffer_trainer` and `jaxdem.rl.trainers.protein_sweep`. "
-    "Install it with `pip install git+https://github.com/PufferAI/PufferLib.git@4.0` "
-    "(or `pip install 'pufferlib>=4.0'`)."
+    "PyPI does not have it yet. Install it with "
+    "`pip install git+https://github.com/PufferAI/PufferLib.git@4.0`."
 )
 
 
@@ -182,6 +182,7 @@ class _PufferPPOBackend:
         self.logprobs = torch.zeros(self.horizon, self.total_agents, device=self.device)
         self.rewards = torch.zeros(self.horizon, self.total_agents, device=self.device)
         self.dones = torch.zeros(self.horizon, self.total_agents, device=self.device)
+        self.masks = torch.ones(self.horizon, self.total_agents, device=self.device)
         self.last_value = torch.zeros(self.total_agents, device=self.device)
         self.ratio = torch.ones(self.total_agents, self.horizon, device=self.device)
 
@@ -198,6 +199,8 @@ class _PufferPPOBackend:
         import torch  # type: ignore[import-not-found]
 
         self.env_step_s = 0.0
+        gamma = float(self.config["gamma"])
+        reward_clip = self.config.get("reward_clip")
         # PufferLib's Policy.forward(x) trains each horizon from zero carry,
         # so zero the rollout carry at horizon boundaries to stay aligned.
         if self.state:
@@ -222,22 +225,26 @@ class _PufferPPOBackend:
             )
             next_obs_t = _jax_to_torch(next_obs_jax, self.device)
             rew_t = _jax_to_torch(rew_jax, self.device)
-            done_t = torch.maximum(
-                _jax_to_torch(term_jax, self.device),
-                _jax_to_torch(trunc_jax, self.device),
-            )
+            trunc_t = _jax_to_torch(trunc_jax, self.device)
+            done_t = torch.maximum(_jax_to_torch(term_jax, self.device), trunc_t)
+            mask_t = _jax_to_torch(self.wrapper.agent_mask, self.device)
             self.env_step_s += time.perf_counter() - t0
 
             self.observations[t] = obs_t
             self.actions[t] = action
             self.logprobs[t] = logprob
             self.values[t] = value.flatten()
-            self.rewards[t] = rew_t
+            if reward_clip is not None:
+                rew_t = rew_t.clamp(-float(reward_clip), float(reward_clip))
+            # A time limit does not end the task, so a truncated step keeps the
+            # value still to come, taken at the last observation before it.
+            self.rewards[t] = rew_t + gamma * value.flatten() * trunc_t
             self.dones[t] = done_t
+            self.masks[t] = mask_t
 
-            if next_state:
-                not_done = (1.0 - done_t).view(1, -1, 1)
-                self.state = tuple(s * not_done for s in next_state)
+            # The memory runs on across an episode end: PufferLib's training
+            # pass cannot reset it, and both passes must see the same memory.
+            self.state = next_state
             self._cur_obs = next_obs_t.clone()
 
         with torch.no_grad():
@@ -262,10 +269,9 @@ class _PufferPPOBackend:
         val = self.values.T.contiguous()
         lp = self.logprobs.T.contiguous()
         rew = self.rewards.T.contiguous()
-        reward_clip = cfg.get("reward_clip")
-        if reward_clip is not None:
-            rew = rew.clamp(-float(reward_clip), float(reward_clip))
         dones = self.dones.T.contiguous()
+        # Inactive agents are padding: they take no part in the update.
+        mask = self.masks.T.contiguous()
 
         self.ratio.fill_(1.0)
         b0 = float(cfg["prio_beta0"])
@@ -299,12 +305,14 @@ class _PufferPPOBackend:
                 float(cfg["vtrace_rho_clip"]),
                 float(cfg["vtrace_c_clip"]),
             )
-            adv_mag = advantages.abs().sum(dim=1)
+            adv_mag = (advantages.abs() * mask).sum(dim=1)
             prio_w = (
                 torch.nan_to_num(adv_mag.pow(a), nan=0.0, posinf=0.0, neginf=0.0) + 1e-6
             )
             prio_probs = prio_w / prio_w.sum()
-            idx = torch.multinomial(prio_probs, self.minibatch_segments, replacement=True)
+            idx = torch.multinomial(
+                prio_probs, self.minibatch_segments, replacement=True
+            )
             mb_prio = (self.total_agents * prio_probs[idx, None]).pow(-anneal_beta)
 
             mb_obs = obs[idx]
@@ -313,6 +321,11 @@ class _PufferPPOBackend:
             mb_values = val[idx]
             mb_returns = advantages[idx] + mb_values
             mb_adv = advantages[idx]
+            mb_mask = mask[idx]
+            count = mb_mask.sum().clamp(min=1.0)
+
+            def mean(x: Any) -> Any:
+                return (x.reshape(mb_mask.shape) * mb_mask).sum() / count
 
             logits, newvalue = self.policy(mb_obs)
             flat_actions = (
@@ -328,23 +341,28 @@ class _PufferPPOBackend:
             self.ratio[idx] = ratio.detach()
 
             with torch.no_grad():
-                old_kl = (-logratio).mean()
-                approx_kl = ((ratio - 1.0) - logratio).mean()
-                clipfrac = ((ratio - 1.0).abs() > clip_coef).float().mean()
+                old_kl = mean(-logratio)
+                approx_kl = mean((ratio - 1.0) - logratio)
+                clipfrac = mean(((ratio - 1.0).abs() > clip_coef).float())
 
-            adv_norm = mb_prio * (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
-            pg_loss = torch.max(
-                -adv_norm * ratio,
-                -adv_norm * torch.clamp(ratio, 1.0 - clip_coef, 1.0 + clip_coef),
-            ).mean()
+            adv_mean = mean(mb_adv)
+            adv_var = ((mb_adv - adv_mean).square() * mb_mask).sum()
+            adv_std = (adv_var / (count - 1.0).clamp(min=1.0)).sqrt()
+            adv_norm = mb_prio * (mb_adv - adv_mean) / (adv_std + 1e-8)
+            pg_loss = mean(
+                torch.max(
+                    -adv_norm * ratio,
+                    -adv_norm * torch.clamp(ratio, 1.0 - clip_coef, 1.0 + clip_coef),
+                )
+            )
 
             newvalue = newvalue.view(mb_returns.shape)
             v_clipped = mb_values + torch.clamp(newvalue - mb_values, -vf_clip, vf_clip)
-            v_loss = 0.5 * torch.max(
-                (newvalue - mb_returns) ** 2, (v_clipped - mb_returns) ** 2
-            ).mean()
+            v_loss = 0.5 * mean(
+                torch.max((newvalue - mb_returns) ** 2, (v_clipped - mb_returns) ** 2)
+            )
 
-            ent_loss = entropy.mean()
+            ent_loss = mean(entropy)
             loss = (
                 pg_loss
                 + float(cfg["vf_coef"]) * v_loss
@@ -366,10 +384,11 @@ class _PufferPPOBackend:
                 acc_t[3] += old_kl
                 acc_t[4] += approx_kl
                 acc_t[5] += clipfrac
-                acc_t[6] += ratio.mean()
+                acc_t[6] += mean(ratio)
 
-        y_pred = val.flatten()
-        y_true = advantages.flatten() + y_pred
+        active = mask.bool()
+        y_pred = val[active]
+        y_true = advantages[active] + y_pred
         var_y = y_true.var()
         ev_t = torch.where(
             var_y == 0.0,
@@ -495,7 +514,9 @@ class PufferTrainer:
         except ImportError as exc:
             raise ImportError(_PUFFERLIB_INSTALL_HINT) from exc
 
-        if not (hasattr(puf_models, "Policy") and hasattr(puf_models, "DefaultEncoder")):
+        if not (
+            hasattr(puf_models, "Policy") and hasattr(puf_models, "DefaultEncoder")
+        ):
             raise ImportError(_PUFFERLIB_INSTALL_HINT)
 
         resolved_device = (
@@ -649,9 +670,8 @@ class PufferTrainer:
         last_metrics: dict[str, float] = {}
         try:
             if log:
-                log_dir = (
-                    Path(directory)
-                    / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                log_dir = Path(directory) / datetime.datetime.now().strftime(
+                    "%Y%m%d-%H%M%S"
                 )
                 log_dir.mkdir(parents=True, exist_ok=True)
                 writer = SummaryWriter(log_dir, max_queue=1024, flush_secs=10)

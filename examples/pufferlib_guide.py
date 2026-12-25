@@ -86,7 +86,13 @@ print("Collider overflow:", wrapper.check_overflow())
 # :py:class:`~jaxdem.rl.env_wrappers.puffer.PufferEnvWrapper` and drives
 # PufferLib 4.x's PyTorch ``Policy`` (``DefaultEncoder`` + ``MinGRU``/``MLP`` +
 # ``DefaultDecoder``) with ``pufferlib.muon.Muon`` (or Adam). You can also
-# supply any custom PyTorch ``nn.Module`` via ``policy=...``.
+# pass your own PyTorch module with ``policy=...``. It needs the methods of
+# ``pufferlib.models.Policy``: ``forward_eval(obs, state)`` for one step, and
+# ``forward(obs)`` for ``(agents, horizon, obs_dim)`` sequences.
+#
+# A time limit (truncation) adds the value estimate to the last reward. A
+# recurrent policy keeps its memory from one episode to the next until the
+# rollout ends, as PufferLib's own trainer does.
 
 if HAS_PUFFERLIB:
     with rl.PufferTrainer.create(

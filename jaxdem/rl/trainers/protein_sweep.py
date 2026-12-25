@@ -12,6 +12,7 @@ JaxDEM's :class:`PPOTrainer`, or a custom evaluation callback.
 from __future__ import annotations
 
 import configparser
+import copy
 import json
 import math
 import time
@@ -27,7 +28,7 @@ from flax import nnx
 
 from ...utils.environment import _mask_agent_actions, advance_action
 from ..action_spaces import ActionSpace
-from ..env_wrappers import vectorise_env
+from ..env_wrappers import _wrap_env, vectorise_env
 from ..environments import Environment
 from ..models import Model
 from . import Trainer
@@ -105,22 +106,35 @@ class SweepParam:
 
     @staticmethod
     def from_puffer_ini(
-        ini_path: Path | str,
+        ini_path: Path | str | Sequence[Path | str],
         *,
         include: Sequence[str] | None = None,
         exclude: Sequence[str] = (),
     ) -> list[SweepParam]:
-        """Parse ``[sweep.<section>.<key>]`` sections from a PufferLib ``.ini`` file."""
+        """Parse ``[sweep.<section>.<key>]`` sections from PufferLib ``.ini`` files.
+
+        Several files layer in order: PufferLib reads ``config/default.ini``
+        and then the file of the environment.
+        """
         cfg = configparser.ConfigParser(inline_comment_prefixes=("#", ";"))
-        cfg.read(str(ini_path), encoding="utf-8")
+        paths = [ini_path] if isinstance(ini_path, (str, Path)) else ini_path
+        cfg.read([str(path) for path in paths], encoding="utf-8")
         include_set = set(include) if include is not None else None
         exclude_set = set(exclude)
 
         params: list[SweepParam] = []
         for section in cfg.sections():
+            if not cfg.has_option(section, "distribution"):
+                continue
             if not section.startswith("sweep."):
                 continue
             name = section[len("sweep.") :]
+            # PufferLib's C vectorisation and selfplay settings mean nothing here.
+            if name.startswith(("vec.", "selfplay.")) and name not in (
+                "vec.num_envs",
+                "vec.total_agents",
+            ):
+                continue
             if include_set is not None and name not in include_set:
                 continue
             if name in exclude_set:
@@ -143,6 +157,8 @@ class SweepParam:
             if cfg.has_option(sec, key):
                 default_v = float(cfg.get(sec, key).replace("_", ""))
                 default_v = min(max(default_v, min_v), max_v)
+            elif dist_raw in ("log_normal", "uniform_pow2") and min_v > 0:
+                default_v = math.sqrt(min_v * max_v)  # the middle of a log range
             else:
                 default_v = 0.5 * (min_v + max_v)
 
@@ -402,6 +418,7 @@ class ProteinOptimizer:
 
         self.goal: Literal["maximize", "minimize"] = goal
         self._sign = -1.0 if goal == "minimize" else 1.0
+        self._logit = metric_distribution == "logit"
         self.cost_idx = (
             self._name_to_idx[cost_param]
             if cost_param is not None and cost_param in self._name_to_idx
@@ -504,6 +521,9 @@ class ProteinOptimizer:
         """Ask Protein for the next hyperparameter configuration to evaluate."""
         assert not self._closed, "ProteinOptimizer has been closed."
         fill = _flat_to_nested({p.name: p.default for p in self.params})
+        if not self._protein.success_observations:
+            # Protein's models raise without a successful trial: stay random.
+            self._protein.num_random_samples = self._protein.suggestion_idx + 1
         sugg_nested, py_info = self._protein.suggest(
             fill,
             fixed_total_timesteps=(
@@ -523,7 +543,7 @@ class ProteinOptimizer:
         pred_s = float(info_map.get("score", float("nan")))
         info = SuggestionInfo(
             is_random=is_rand,
-            predicted_score=self._sign * pred_s if math.isfinite(pred_s) else 0.0,
+            predicted_score=self._to_metric(pred_s) if math.isfinite(pred_s) else 0.0,
             predicted_cost=float(info_map.get("cost", 0.0)),
             rating=float(info_map.get("rating", 0.0)),
             n_pareto=len(self.pareto_frontier(pruned=False)),
@@ -567,9 +587,20 @@ class ProteinOptimizer:
         assert not self._closed, "ProteinOptimizer has been closed."
         if not math.isfinite(score):
             return True
-        return bool(
-            self._protein.should_stop(self._sign * float(score), max(float(cost), 1e-6))
-        )
+        score = self._sign * float(score)
+        if not self._protein.should_stop(score, max(float(cost), 1e-6)):
+            return False
+        # PufferLib stops a long run below 0.9 * best, which lies above the best
+        # when scores are negative (each "minimize" sweep): never stop the best.
+        if self._logit:
+            score = self._protein.logit_transform(score)
+        return bool(score < self._protein.stop_threshold_model.max_score)
+
+    def _to_metric(self, value: float) -> float:
+        """Undo the logit or the sign flip in which Protein holds a score."""
+        if self._logit:
+            return 1.0 / (1.0 + math.exp(-value))
+        return self._sign * value
 
     @property
     def counts(self) -> tuple[int, int, bool]:
@@ -603,7 +634,7 @@ class ProteinOptimizer:
             norm = tuple(float(entry["input"][j]) for j in self._puffer_index)
             points.append(
                 ParetoPoint(
-                    score=self._sign * float(entry["output"]),
+                    score=self._to_metric(float(entry["output"])),
                     cost=float(entry["cost"]),
                     params=self.unnormalize(norm),
                     norm_params=norm,
@@ -679,6 +710,22 @@ def default_sweep_params(
     return params
 
 
+def _episode_return(_env: Environment, rewards: jax.Array) -> jax.Array:
+    """Mean cumulative episode return over environments and agents."""
+    return jnp.mean(jnp.sum(rewards, axis=0))
+
+
+def _scale_reward(env: Environment, scale: float) -> Environment:
+    """Multiply the reward of *env*, for a trainer that has no setting for it."""
+
+    def transform(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
+        if name != "reward":
+            return fn
+        return jax.jit(lambda env_obj: fn(env_obj) * scale)
+
+    return _wrap_env(env, transform, prefix="Scaled", cache_key=scale)
+
+
 def make_ppo_eval_fn(
     env: Environment,
     *,
@@ -721,6 +768,7 @@ def make_ppo_eval_fn(
             )
         max_steps = int(jnp.asarray(raw_max).item())
     ep_decisions = max(1, int(max_steps) // (1 + int(skip_frames)))
+    score_fn = _episode_return if metric_fn is None else metric_fn
 
     eval_envs = vectorise_env(env, n=int(eval_n))
     eval_envs = eval_envs.reset(
@@ -770,9 +818,7 @@ def make_ppo_eval_fn(
         (final_env, _), rewards = jax.lax.scan(
             body, (eval_envs, m_state), xs=None, length=ep_decisions
         )
-        if metric_fn is not None:
-            return jnp.asarray(metric_fn(final_env, rewards), dtype=jnp.float32)
-        return jnp.mean(jnp.sum(rewards, axis=0))
+        return jnp.asarray(score_fn(final_env, rewards), dtype=jnp.float32)
 
     def _eval_fn(tr: Any) -> float:
         return float(_eval_impl(tr.graphdef, tr.graphstate).item())
@@ -806,38 +852,19 @@ def _snap_minibatch_size(requested: int, total_agents: int, horizon: int) -> int
     return min(batch_size, best_rows * horizon)
 
 
-def _write_puffer_ini_log(
+def _write_puffer_log(
     log_dir: Path,
     env_name: str,
     run_tag: str,
     config: Mapping[str, Any],
-    metric_series: Mapping[str, Sequence[float]],
+    metrics: Mapping[str, Sequence[float]],
 ) -> Path:
-    """Write a PufferLib v1 ``.ini`` sweep log."""
+    """Log a trial as PufferLib 4 does: the config by section, then the metrics."""
     env_dir = log_dir / env_name
     env_dir.mkdir(parents=True, exist_ok=True)
-    path = env_dir / f"{run_tag}.ini"
-
-    sections: dict[str, dict[str, Any]] = {}
-    for full_key, val in config.items():
-        if "." in full_key:
-            sec, _, k = full_key.rpartition(".")
-        else:
-            sec, k = "base", full_key
-        sections.setdefault(sec, {})[k] = val
-
-    lines = ["# PufferLib log v1"]
-    for sec, kv in sections.items():
-        lines.append(f"\n[{sec}]")
-        for k, v in kv.items():
-            lines.append(f"{k} = {v}")
-
-    lines.append("\n[metrics]")
-    for k, seq in metric_series.items():
-        if seq:
-            lines.append(f"{k} = " + ",".join(f"{float(v):.17g}" for v in seq))
-
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path = env_dir / f"{run_tag}.json"
+    record = {"env_name": env_name, **_flat_to_nested(config), "metrics": metrics}
+    path.write_text(json.dumps(record), encoding="utf-8")
     return path
 
 
@@ -854,6 +881,13 @@ class ProteinSweep:
     - ``backend="ppo"``: JaxDEM's full-JIT :class:`PPOTrainer`.
     - ``evaluate_fn``: custom callable ``(params, should_stop) -> dict`` for
       arbitrary training loops.
+
+    With ``backend="ppo"`` and the default ``metric``, each report runs
+    evaluation episodes, so the environment needs ``max_steps``. An ``eval_fn``
+    that runs only after training turns early stopping off.
+
+    With ``backend="ppo"``, ``reward_scale`` multiplies the reward of the
+    environment, so trainer metrics such as ``score`` are scaled too.
     """
 
     def __init__(
@@ -933,7 +967,6 @@ class ProteinSweep:
         self.max_runs = int(max_runs)
         self.num_random_samples = int(num_random_samples)
         self.downsample = int(downsample)
-        self.early_stop = bool(early_stop)
         self.early_stop_quantile = float(early_stop_quantile)
         self.prune_pareto = bool(prune_pareto)
         self.max_suggestion_cost = float(max_suggestion_cost)
@@ -965,6 +998,16 @@ class ProteinSweep:
                 "pass eval_fn for custom PufferTrainer evaluation."
             )
 
+        if (
+            backend == "ppo"
+            and metric == "env/episode_return"
+            and eval_fn is None
+            and eval_metric_fn is None
+            and evaluate_fn is None
+        ):
+            # PPOTrainer reports no episode return: measure it on eval episodes.
+            eval_metric_fn = _episode_return
+
         self.model_type = model_type
         self.model_factory = model_factory
         self.ppo_kwargs = dict(ppo_kwargs) if ppo_kwargs is not None else {}
@@ -978,6 +1021,14 @@ class ProteinSweep:
         self.eval_max_steps = eval_max_steps
         self.eval_seed = int(eval_seed)
         self.eval_on_report = bool(eval_on_report or eval_metric_fn is not None)
+        # Protein and early stopping compare a trial's curve with its final score.
+        # eval_fn scores once at the end, unless "ppo" also calls it per report.
+        self._curve_is_score = (
+            evaluate_fn is not None
+            or eval_fn is None
+            or (backend == "ppo" and self.eval_on_report)
+        )
+        self.early_stop = bool(early_stop) and self._curve_is_score
         base_eval_env: Environment | None
         if eval_env is not None:
             base_eval_env = eval_env
@@ -1025,10 +1076,16 @@ class ProteinSweep:
         }
         return self._env_or_factory(env_kwargs)
 
-    def _extract_score(self, metrics: Mapping[str, float]) -> float:
+    def _extract_score(
+        self, metrics: Mapping[str, float], previous: float = float("nan")
+    ) -> float:
+        """This report's metric, else the last one seen, else the fallback."""
         val = metrics.get(self.metric, float("nan"))
         if math.isfinite(val):
             return float(val)
+        # No episode ended in this window: the fallback is a partial return.
+        if math.isfinite(previous):
+            return previous
         if self.fallback_metric is not None:
             fb = metrics.get(self.fallback_metric, float("nan"))
             if math.isfinite(fb):
@@ -1177,7 +1234,21 @@ class ProteinSweep:
             "vf_clip_coef": float(raw_params.get("train.vf_clip_coef", 0.2)),
             "ent_coef": float(raw_params.get("train.ent_coef", 0.001)),
             "max_grad_norm": float(raw_params.get("train.max_grad_norm", 1.5)),
-            "momentum": float(raw_params.get("train.momentum", 0.95)),
+            "momentum": float(
+                raw_params.get("train.momentum", raw_params.get("train.beta1", 0.95))
+            ),
+            "num_minibatches": max(
+                1,
+                int(
+                    round(
+                        float(
+                            raw_params.get(
+                                "train.num_minibatches", self.base_num_minibatches
+                            )
+                        )
+                    )
+                ),
+            ),
             "replay_ratio": float(
                 raw_params.get(
                     "train.update_epochs", raw_params.get("train.replay_ratio", 1.0)
@@ -1190,11 +1261,31 @@ class ProteinSweep:
             "seed": self.seed + run_id,
             **self.puffer_kwargs,
         }
+        # The other names that PufferLib's ini files sweep.
+        trainer_kwargs["extra_overrides"] = {
+            **{
+                target: float(raw_params[f"train.{name}"])
+                for name, target in (
+                    ("beta2", "adam_beta2"),
+                    ("eps", "adam_eps"),
+                    ("prio_alpha", "prio_alpha"),
+                    ("prio_beta0", "prio_beta0"),
+                    ("vtrace_rho_clip", "vtrace_rho_clip"),
+                    ("vtrace_c_clip", "vtrace_c_clip"),
+                )
+                if f"train.{name}" in raw_params
+            },
+            **(trainer_kwargs.get("extra_overrides") or {}),
+        }
+        if trainer_kwargs.get("policy") is not None:
+            # puffer_kwargs gives a template: each trial trains its own copy.
+            trainer_kwargs["policy"] = copy.deepcopy(trainer_kwargs["policy"])
 
         hist_scores: list[float] = []
         hist_costs: list[float] = []
         hist_steps: list[float] = []
         stopped_early = False
+        seen = float("nan")  # the last finite value of self.metric
 
         def _steady_cost(m: Mapping[str, float], fallback_s: float) -> float:
             if "perf/elapsed_s" in m and "perf/avg_epoch_ms" in m:
@@ -1213,7 +1304,10 @@ class ProteinSweep:
             )
 
             def _on_report(ep: int, m: Mapping[str, float]) -> None:
-                sc = self._extract_score(m)
+                nonlocal seen
+                sc = self._extract_score(m, seen)
+                if math.isfinite(m.get(self.metric, float("nan"))):
+                    seen = sc
                 if math.isfinite(sc):
                     cost_now = _steady_cost(m, time.perf_counter() - t_train_start)
                     hist_scores.append(sc)
@@ -1230,8 +1324,8 @@ class ProteinSweep:
                     return True
                 if not self.early_stop:
                     return False
-                sc = self._extract_score(m)
-                if should_stop_fn(sc, cost_now):
+                sc = self._extract_score(m, seen)
+                if math.isfinite(sc) and should_stop_fn(sc, cost_now):
                     stopped_early = True
                     return True
                 return False
@@ -1250,7 +1344,7 @@ class ProteinSweep:
             if self.eval_fn is not None:
                 final_score = float(self.eval_fn(trainer))
             else:
-                final_score = self._extract_score(last_m)
+                final_score = self._extract_score(last_m, seen)
 
         if not math.isfinite(final_score) and hist_scores:
             final_score = hist_scores[-1]
@@ -1303,6 +1397,9 @@ class ProteinSweep:
         dict[str, Any],
     ]:
         env = self._build_env(raw_params)
+        reward_scale = float(raw_params.get("env.reward_scale", self.base_reward_scale))
+        if reward_scale != 1.0:
+            env = _scale_reward(env, reward_scale)
         (
             num_envs,
             total_agents,
@@ -1500,12 +1597,7 @@ class ProteinSweep:
                         k: float(jnp.asarray(v).item()) for k, v in metrics.items()
                     }
                     sc = float("nan")
-                    for candidate in (
-                        self.metric,
-                        self.metric.removeprefix("env/"),
-                        "score",
-                        "returns",
-                    ):
+                    for candidate in (self.metric, self.metric.removeprefix("env/")):
                         if candidate in metrics_host and math.isfinite(
                             metrics_host[candidate]
                         ):
@@ -1607,7 +1699,10 @@ class ProteinSweep:
                 try:
                     if self.evaluate_fn is not None:
                         t0 = time.perf_counter()
-                        out = self.evaluate_fn(raw_params, opt.should_stop)
+                        out = self.evaluate_fn(
+                            raw_params,
+                            opt.should_stop if self.early_stop else lambda *_: False,
+                        )
                         final_score = float(out["score"])
                         total_cost = float(
                             out.get("cost", max(time.perf_counter() - t0, 1e-4))
@@ -1658,6 +1753,9 @@ class ProteinSweep:
                             cfg_log,
                         ) = self._run_ppo_trial(run_id, raw_params, opt.should_stop)
 
+                    if not self._curve_is_score:
+                        hist_scores, hist_costs, hist_steps = [], [], []
+
                     if len(hist_scores) >= 2 and self.downsample > 1:
                         ds_scores = _bin_mean(hist_scores, self.downsample)
                         ds_costs = _bin_mean(hist_costs, self.downsample)
@@ -1670,7 +1768,7 @@ class ProteinSweep:
                         ds_costs = [total_cost]
                         ds_steps = [float(total_steps)]
 
-                    if opt.cost_idx >= 0 and len(ds_scores) > 1:
+                    if opt.cost_idx >= 0:  # record the steps run, not suggested
                         last_i = len(ds_scores) - 1
                         for i, (sc_i, co_i, st_i) in enumerate(
                             zip(ds_scores, ds_costs, ds_steps, strict=True)
@@ -1701,11 +1799,11 @@ class ProteinSweep:
                     )
 
                     if self.log_dir is not None:
-                        _write_puffer_ini_log(
+                        _write_puffer_log(
                             self.log_dir,
                             self.env_name,
                             f"sweep_{int(t_sweep0 * 1000)}_{run_id:04d}",
-                            cfg_log,
+                            {**raw_params, **cfg_log},
                             {
                                 "uptime": ds_costs,
                                 "agent_steps": ds_steps,
